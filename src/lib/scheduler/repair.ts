@@ -45,6 +45,11 @@ export function retainValidAssignments(input: RepairInput): ScheduleAssignment[]
   return retained
 }
 
+function requireEligible(employee: Employee, slot: StaffingSlot) {
+  if (!isEmployeeQualified(employee, slot)) throw new RepairProblem('unqualified')
+  if (!employee.active || !isEmployeeAvailableForSlot(employee, slot)) throw new RepairProblem('unavailable')
+}
+
 export function preparePlacement(input: RepairInput, placement: Placement): ScheduleAssignment[] {
   const { slotId, employeeId, fromSlotId } = placement
   const slot = input.slots.find(s => s.id === slotId)
@@ -52,11 +57,27 @@ export function preparePlacement(input: RepairInput, placement: Placement): Sche
   if (!slot || !employee || (fromSlotId && !input.assignments.some(a => a.slotId === fromSlotId && a.employeeId === employeeId))) throw new RepairProblem('unknown')
   if (input.assignments.some(a => a.slotId === slotId && a.employeeId === employeeId)) return input.assignments
   if (input.assignments.find(a => a.slotId === slotId)?.locked && fromSlotId !== slotId) throw new RepairProblem('keptDestination')
-  if (!isEmployeeQualified(employee, slot)) throw new RepairProblem('unqualified')
-  if (!employee.active || !isEmployeeAvailableForSlot(employee, slot)) throw new RepairProblem('unavailable')
+  requireEligible(employee, slot)
   return retainValidAssignments({ ...input, assignments: [
     { slotId, employeeId, locked: true },
     ...input.assignments.filter(a => a.slotId !== slotId && a.slotId !== fromSlotId),
+  ] })
+}
+
+/** Exchange the people in two spots as Keeps. Both sides are checked together, so half a swap never happens. */
+export function prepareSwap(input: RepairInput, slotId: string, otherSlotId: string): ScheduleAssignment[] {
+  const held = [slotId, otherSlotId].map(id => input.assignments.find(a => a.slotId === id))
+  const swapped = [{ id: slotId, from: held[1] }, { id: otherSlotId, from: held[0] }].map(({ id, from }) => {
+    const slot = input.slots.find(s => s.id === id)
+    const employee = input.employees.find(e => e.id === from?.employeeId)
+    if (!slot || !employee) throw new RepairProblem('unknown')
+    return { slot, employee }
+  })
+  if (held.some(a => a?.locked)) throw new RepairProblem('keptDestination')
+  for (const { slot, employee } of swapped) requireEligible(employee, slot)
+  return retainValidAssignments({ ...input, assignments: [
+    ...swapped.map(({ slot, employee }) => ({ slotId: slot.id, employeeId: employee.id, locked: true })),
+    ...input.assignments.filter(a => a.slotId !== slotId && a.slotId !== otherSlotId),
   ] })
 }
 
