@@ -1,0 +1,41 @@
+{
+  "base_commit": "0e6c57cbd2b70a2792b6f31bca00857d11374817",
+  "isolated_checkout": "/tmp/cr-inventory-review",
+  "source_sha256": {
+    "src/components/internal/Inventory.tsx": "9ecf7649dbd705c874bb40b9c2bc9b02d869031ae0584b9b0543ca0675486a6a",
+    "src/components/internal/InventoryWorkspace.tsx": "fc563efb54cd024c01796368779aabded281e8dfec3d5fae70f1710072103da3",
+    "src/components/internal/inventory-count.module.css": "72d8447ff20296e8aa801d56985bb10d6b682a4fa16c492d39ad3d9e2417c107",
+    "src/lib/internal-tools/i18n/en.ts": "7420bdd0acabf65791bbf5e406edff2a7addebf8c8b4352d3316f02a3acc0c24",
+    "src/lib/internal-tools/i18n/es.ts": "6f77073d20244c86e3527a03550828ae0295e9b5efaf442b55d8af1f6fbcea7d",
+    "scripts/test-inventory-counting.py": "d020913357820d06882551e104aa151c1c1adbc3db897e9a93febc57b3c53524",
+    "scripts/test-inventory-views.py": "f02ec9ee383108dac7d37af729e0a7a0c88add75894e9397974075e4d8a685ea",
+    "scripts/test-internal-recovery.py": "5f63d78dff5369ff29852a49be294d3fd1762270598c97fd0eefecec61e3b780",
+    "scripts/test-internal-session.py": "b82d3be1284f44f0249267b30f4dcbf1083c19b604775d08106283a299475a05"
+  },
+  "deleted": [
+    "src/components/internal/InventoryCountRows.tsx"
+  ],
+  "artifact": {
+    "path": "/tmp/cr-inventory-review/out",
+    "sha256": "6353cc5c0d0831690f8b702050505b9eb2ee7c0bb31e7b54bfd4dca67d960953"
+  },
+  "inventory_chunk": {
+    "path": "/tmp/cr-inventory-review/out/_next/static/chunks/1e8e09701e26cc99.js",
+    "sha256": "265671b98252c91544a4e6466bb58a56aa7c34b5ff6a8ceec31de8f5078b2f06"
+  },
+  "css_sha256": {
+    "_next/static/chunks/1b1e079cac4d07ca.css": "c6f26142068ffbfd70a02d12e08de852ead505c4d2d9e0ee2e5064f00e9c4116",
+    "_next/static/chunks/5cc318f0c2f3a1eb.css": "70974c716a4c4fa5fb38a4dc68e0d671fd5d1d1fe5dc1793630ca600ea0b9023",
+    "_next/static/chunks/a156161bf485bca4.css": "0e6f8acf8867ee9747fdcef634f8d92e27157989fc5c7bba5e02c7f1c02e04f1",
+    "_next/static/chunks/a1b01c563ac21be5.css": "d29c383dd10a59999c1748c0b41f179d62dcce3ce496146a5f83969da92631d2"
+  },
+  "node": "22.22.0",
+  "next": "16.1.6",
+  "build_environment": {
+    "NEXT_PUBLIC_SCHEDULE_API": "http://127.0.0.1:8787",
+    "NEXT_PUBLIC_AGENT_API": "",
+    "NEXT_PUBLIC_GA_ID": "",
+    "NEXT_PUBLIC_BASE_PATH": ""
+  },
+  "runtime_base": "http://127.0.0.1:3049"
+}

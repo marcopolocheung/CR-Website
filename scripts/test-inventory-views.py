@@ -23,7 +23,7 @@ parser.add_argument('--artifacts', type=Path)
 args = parser.parse_args()
 assert urlparse(args.base).hostname in ('127.0.0.1', 'localhost')
 ROOT = Path(__file__).resolve().parents[1]
-ART = args.artifacts or ROOT / 'docs/internal-tools-overhaul/evidence/step-12a/screens'
+ART = args.artifacts or ROOT / 'docs/internal-tools-overhaul/evidence/inventory-form-restoration/screens'
 ART.mkdir(parents=True, exist_ok=True)
 DATE = '2026-11-18'
 LOOKUP = '2026-11-03'
@@ -77,7 +77,7 @@ def note(text):
 
 
 def progress(page):
-    return page.locator('[data-inventory-total]').evaluate_all('(nodes)=>Object.fromEntries(nodes.map(n=>[n.dataset.inventoryTotal,n.textContent]))')
+    return page.locator('[data-count-state]').evaluate_all('(nodes)=>nodes.map(n=>[n.dataset.countId,n.dataset.countState])')
 
 
 def device_bytes(page):
@@ -88,12 +88,28 @@ def view(page, name):
     return page.locator(f'[data-inventory-view="{name}"]')
 
 
+def open_more(page):
+    details = page.locator('[data-inventory-more]')
+    if details.get_attribute('open') is None:
+        details.locator(':scope > summary').click()
+
+
+def select_supplier(page, code=''):
+    group = page.get_by_role('group', name='Show suppliers', exact=True)
+    group.get_by_role('button', name='All', exact=True).click()
+    if code:
+        group.get_by_role('button', name=code, exact=True).click()
+
+
 def go(page, name):
     if urlparse(page.url).fragment == name and view(page, name).is_visible():
         return
-    page.locator(f'nav a[href="#{name}"]').click()
+    open_more(page)
+    page.locator(f'[data-inventory-more] nav a[href="#{name}"]').click()
     expect(view(page, name)).to_be_visible()
-    expect(page.locator('[data-inventory-heading]')).to_be_focused()
+    heading = view(page, 'orders').locator('h2') if name == 'orders' else page.locator('[data-inventory-heading]')
+    expect(heading).to_be_focused()
+    expect(page.locator('[data-inventory-more]')).not_to_have_attribute('open', '')
 
 
 def field(page, name):
@@ -105,9 +121,7 @@ def count_row(page, name):
 
 
 def open_order(page, name):
-    details = count_row(page, name).locator('details')
-    if details.get_attribute('open') is None:
-        details.locator('summary').click()
+    expect(page.locator('#inventory-order-' + name)).to_be_visible()
 
 
 def unlock(page, wait_for_count=True):
@@ -134,6 +148,8 @@ def lookup(page, end):
 
 
 def pdf_text(page, action, filename):
+    if action == 'Print checklist':
+        open_more(page)
     page.get_by_role('button', name=action, exact=True).click()
     page.wait_for_timeout(100)
     target = ART / filename
@@ -238,44 +254,52 @@ with sync_playwright() as p:
     ctx, page, state, cors = workspace()
     expect(field(page, 'zero')).to_have_value('0')
     expect(view(page, 'count')).to_be_visible()
-    expect(view(page, 'orders').locator('[data-inventory-orders]')).not_to_be_visible()
+    expect(view(page, 'orders').locator('[data-inventory-orders]')).to_be_visible()
+    expect(page.locator('[data-inventory-more]')).not_to_have_attribute('open', '')
+    assert not page.locator('#inventory-search, #inventory-section, #inventory-filter, [data-inventory-progress]').count()
+    assert count_row(page, 'zero').evaluate('(node)=>node.tagName') == 'TR'
+    assert count_row(page, 'zero').bounding_box()['y'] < 500
     expect(page.locator('[data-inventory-comparison]')).not_to_be_visible()
     field(page, 'fraction').fill('1 1/2')
     field(page, 'raw').fill('3B/2T')
-    count_row(page, 'enough').get_by_role('button', name='Enough', exact=True).click()
-    count_row(page, 'skip').get_by_role('button', name='Skip', exact=True).click()
+    count_row(page, 'enough').get_by_role('button', name='Enough source: Enough', exact=True).click()
+    # Resume an existing envelope: old skips/section survive, but never hide rows.
+    page.evaluate('key=>{const draft=JSON.parse(localStorage.getItem(key));draft.skipped=["skip"];draft.sectionId="supplies";localStorage.setItem(key,JSON.stringify(draft))}', KEY)
+    page.reload(); unlock(page)
+    expect(count_row(page, 'skip')).to_have_attribute('data-count-state', 'skipped')
+    expect(field(page, 'beverage')).to_be_visible()
     open_order(page, 'fraction')
     page.locator('#inventory-order-fraction').fill('7/8 case')
     field(page, 'beverage').fill('1/2')
-    expect(page.locator('[data-inventory-total="total"]')).to_have_text('7')
+    expect(page.locator('[data-count-id]')).to_have_count(7)
     expected_progress = progress(page)
-    page.locator('#inventory-search').fill('Fraction')
-    page.locator('#inventory-section').select_option('supplies')
-    page.locator('#inventory-filter').select_option('ordering')
+    # The checklist and sheet use the same original supplier selection.
+    select_supplier(page)
     before = device_bytes(page)
     write_count = len(state['writes'])
     go(page, 'orders')
     expect(page.locator('#inventory-date')).to_have_value(DATE)
     expect(view(page, 'orders').locator('[data-inventory-orders]')).to_contain_text('Zero source')
     expect(view(page, 'orders').locator('[data-inventory-orders]')).to_contain_text('Beverage source')
-    expect(view(page, 'orders').locator('[data-inventory-orders]').get_by_label('Fraction source order override', exact=True)).to_have_value('7/8 case')
+    expect(page.locator('#inventory-order-fraction')).to_have_value('7/8 case')
     assert device_bytes(page) == before and len(state['writes']) == write_count
-    note('Count rows, six states and partial raw values stay intact; checklist starts independently of Count search/section/order filters')
+    note('Original table shows INV/ORDER together near the toolbar; legacy skips/section metadata and raw fields survive reload without hiding rows')
 
     # Browser history and keyboard use the same retained controller.
     page.go_back()
     expect(view(page, 'count')).to_be_visible()
-    expect(page.locator('#inventory-search')).to_have_value('Fraction')
+    expect(field(page, 'beverage')).to_be_visible()
     expect(field(page, 'fraction')).to_have_value('1 1/2')
     page.go_forward()
     expect(view(page, 'orders')).to_be_visible()
-    nav = page.locator('nav a[href="#catalog"]')
+    open_more(page)
+    nav = page.locator('[data-inventory-more] nav a[href="#catalog"]')
     nav.focus()
     page.keyboard.press('Enter')
     expect(view(page, 'catalog')).to_be_visible()
     expect(page.locator('[data-inventory-heading]')).to_be_focused()
     expect(page.locator('input[aria-label$=" name"]')).not_to_be_visible()
-    page.get_by_role('button', name='Edit catalog', exact=True).click()
+    page.get_by_role('button', name='Edit item list', exact=True).click()
     name = page.get_by_label('Zero source name', exact=True)
     name.fill('Draft catalog rename')
     go(page, 'count')
@@ -306,9 +330,7 @@ with sync_playwright() as p:
         confirm(page)
     expect(page.get_by_label('Draft catalog rename name', exact=True)).to_have_value('Draft catalog rename')
     go(page, 'count')
-    page.locator('#inventory-search').fill('')
-    page.locator('#inventory-filter').select_option('all')
-    page.locator('#inventory-section').select_option('')
+    select_supplier(page)
     expect(field(page, 'fraction')).to_have_value('1 1/2')
     expect(count_row(page, 'skip')).to_have_attribute('data-count-state', 'skipped')
     assert progress(page) == expected_progress
@@ -326,15 +348,13 @@ with sync_playwright() as p:
     expect(page.get_by_label('Draft catalog rename name', exact=True)).to_have_value('Draft catalog rename')
     page.get_by_role('button', name='Cancel', exact=True).click()
     confirm(page)
-    expect(page.get_by_role('button', name='Edit catalog', exact=True)).to_be_visible()
+    expect(page.get_by_role('button', name='Edit item list', exact=True)).to_be_visible()
     assert state['catalog'][0]['items'][0]['name'] == 'Zero source'
     note('Back/Forward and keyboard focus work; partial count and catalog draft survive navigation, language, lock/unlock and reload; cancel remains explicit')
 
     go(page, 'orders')
     orders = view(page, 'orders').locator('[data-inventory-orders]')
-    supplier = page.get_by_label('Checklist supplier', exact=True)
-    expect(supplier).to_have_value('')
-    supplier.select_option('D')
+    select_supplier(page, 'D')
     expect(orders).to_contain_text('Fraction source')
     expect(orders).not_to_contain_text('Beverage source')
     # A manual checklist mark does not send an order or create a PUT.
@@ -349,27 +369,28 @@ with sync_playwright() as p:
     assert 'Zero source: 2' in clipboard and 'Fraction source: 7/8 case' in clipboard
     assert 'Beverage source' not in clipboard
     # Edit the same raw existing order field from this view.
-    override = orders.get_by_label('Fraction source order override', exact=True)
+    override = page.locator('#inventory-order-fraction')
     override.fill('')
     expect(override).to_have_value('')
     override.press_sequentially('9/10 box')
     expect(override).to_have_value('9/10 box')
     expect(override).to_be_focused()
-    page.get_by_role('button', name='Save count & checklist', exact=True).click()
+    page.locator('#inventory-save').click()
     expect(page.get_by_role('status').filter(has_text='saved')).to_be_visible()
     saved = state['documents'][DATE]
     assert saved['fraction']['order'] == '9/10 box' and saved['zero']['done'] is True
     assert 'skip' not in saved or set(saved['skip']) <= {'inv', 'order', 'done'}
+    select_supplier(page)
     assert progress(page) == expected_progress
     page.reload()
     unlock(page)
     expect(view(page, 'orders')).to_be_visible()
     expect(orders.get_by_role('checkbox').first).to_be_checked()
-    supplier.select_option('D')
+    select_supplier(page, 'D')
     page.get_by_role('button', name='Copy order list', exact=True).click()
     clipboard = page.evaluate('navigator.clipboard.readText()')
     assert 'Zero source: 2' in clipboard and 'Fraction source: 9/10 box' in clipboard
-    note('Checklist supplier grouping/filter is independent, manual checked lines remain in clipboard, raw overrides and marks save/reload using only existing fields')
+    note('Supplier selection filters both sheet and checklist; checked lines remain in clipboard, direct ORDER overrides and marks save/reload using only existing fields')
 
     # Saved records always come from the server, even on dates with unsaved local envelopes.
     go(page, 'history')
@@ -500,13 +521,13 @@ with sync_playwright() as p:
     for excluded in ('9/10 box', '1 1/2', 'LOCAL-UNSAVED', 'Edit catalog', 'History end date', 'Load saved days'):
         assert excluded not in saved_text, excluded
     go(page, 'orders')
-    supplier.select_option('D')
+    select_supplier(page, 'D')
     checklist_text = pdf_text(page, 'Print checklist', 'checklist-only.pdf')
     for expected in ('Zero source', '2', 'Fraction source', '9/10 box', 'Marked ordered'):
         assert expected in checklist_text, expected
     assert 'Beverage source' not in checklist_text and 'INV' not in checklist_text and 'Use' not in checklist_text
     go(page, 'count')
-    page.locator('#inventory-search').fill('nothing matches')
+    select_supplier(page, 'D')
     page.get_by_role('button', name='Español', exact=True).click()
     # Select through a data hook so the visible language can stay Spanish.
     page.locator('[data-print-full]').click()
@@ -528,13 +549,13 @@ with sync_playwright() as p:
     for excluded in ('Existencias', 'Buscar', 'History end date', 'Edit catalog', 'Skipped on this device'):
         assert excluded not in full_text, excluded
     expect(page.get_by_role('button', name='English', exact=True)).to_be_visible()
-    expect(page.locator('#inventory-search')).to_have_value('nothing matches')
+    expect(page.locator('[data-inventory-view=count] > [role=group]').get_by_role('button', name='D', exact=True)).to_have_attribute('aria-pressed', 'true')
     page.get_by_role('button', name='English', exact=True).click()
-    page.locator('#inventory-search').fill('')
+    select_supplier(page)
     note('Saved PDF uses selected server record/provenance, checklist PDF uses supplier selection including marks, full English PDF includes all catalog rows and five date pairs despite filters; language and print state restore')
 
     # Review every view on wide/tablet/phone and enlarged Spanish at 320px.
-    for width, label in ((1440, 'desktop'), (768, 'tablet'), (390, 'phone'), (320, 'spanish-enlarged')):
+    for width, label in ((1440, 'desktop'), (768, 'tablet'), (375, 'phone'), (320, 'spanish-enlarged')):
         page.set_viewport_size({'width': width, 'height': 1000})
         if width == 320:
             page.get_by_role('button', name='Español', exact=True).click()
@@ -542,10 +563,25 @@ with sync_playwright() as p:
         for name in ('count', 'orders', 'catalog', 'history'):
             go(page, name)
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), (width, name)
+            if name == 'count':
+                history_cell = count_row(page, 'zero').locator('td').nth(2)
+                if width < 1024:
+                    expect(history_cell).not_to_be_visible()
+                else:
+                    expect(history_cell).to_be_visible()
+                region = view(page, 'count').get_by_role('region', name='Synthetic supplies', exact=True)
+                if width == 375:
+                    region.focus(); page.keyboard.press('ArrowRight')
+                    page.wait_for_function('(node)=>node.scrollLeft>0', arg=region.element_handle())
+                    field(page, 'fraction').focus()
+                    expect(field(page, 'fraction')).to_be_in_viewport()
+                    expect(page.locator('#inventory-order-fraction')).to_be_visible()
+                    assert field(page, 'fraction').bounding_box()['height'] >= 44
+                    region.evaluate('(node)=>node.scrollLeft=0')
             if name == 'history' and width < 768:
                 label_cell = page.locator('[data-inventory-comparison] tbody th').first
                 assert label_cell.bounding_box()['width'] >= 80, 'Comparison row labels need a readable column inside bounded scrolling'
-                if width == 390:
+                if width == 375:
                     for region in (page.locator('[data-inventory-comparison] [role=region]'), selected.get_by_role('region').first):
                         assert region.evaluate('(node)=>node.scrollWidth>node.clientWidth')
                         region.evaluate('(node)=>node.scrollLeft=0')
@@ -555,6 +591,7 @@ with sync_playwright() as p:
                         page.wait_for_timeout(200)
                         region.evaluate('(node)=>node.scrollTo({left:0,behavior:"instant"})')
                         expect(region).to_have_js_property('scrollLeft', 0)
+            view(page, 'count').locator('[role=region]').evaluate_all('(nodes)=>nodes.forEach(node=>node.scrollLeft=0)')
             page.evaluate('window.scrollTo(0,0)')
             page.screenshot(path=str(ART / f'{name}-{label}.png'), full_page=True)
     page.evaluate('document.documentElement.style.fontSize="16px"')
@@ -592,6 +629,19 @@ with sync_playwright() as p:
     go(norm_page, 'orders')
     expect(zero_mark).not_to_be_checked()
     assert json.loads(norm_page.evaluate('key=>localStorage.getItem(key)', KEY))['counts']['zero']['done'] is False
+    # Clear changes only the working draft, and cancellation keeps every field.
+    go(norm_page, 'count')
+    server_before_clear = copy.deepcopy(norm_state['documents'])
+    open_more(norm_page)
+    norm_page.get_by_role('button', name='Clear count', exact=True).click()
+    confirm(norm_page, False)
+    expect(field(norm_page, 'zero')).to_have_value('0')
+    norm_page.get_by_role('button', name='Clear count', exact=True).click()
+    confirm(norm_page)
+    expect(field(norm_page, 'zero')).to_have_value('')
+    expect(norm_page.locator('#inventory-order-zero')).to_have_value('')
+    assert norm_state['documents'] == server_before_clear
+    assert json.loads(norm_page.evaluate('key=>localStorage.getItem(key)', KEY))['skipped'] == []
     norm_ctx.close()
     note('Marked then unmarked checklist save stays correctly labeled saved before and after reload when the Worker omits done:false; raw local fields remain intact')
 
@@ -634,6 +684,6 @@ assert not errors, errors
 assert not external, external
 (ART / 'results.json').write_text(json.dumps({'scenarios': scenarios, 'page_errors': errors,
     'external_attempts': external, 'requests': all_requests, 'clipboard': clipboard,
-    'viewports': [1440, 768, 390, 320],
+    'viewports': [1440, 768, 375, 320],
     'limits': ['Synthetic local APIs only', 'Physical devices/software keyboard, staff acceptance and live persistence unverified']}, indent=2))
-print(f'PASS Step12a {len(scenarios)} browser scenario groups; no page errors or external requests')
+print(f'PASS Inventory restoration {len(scenarios)} browser scenario groups; no page errors or external requests')

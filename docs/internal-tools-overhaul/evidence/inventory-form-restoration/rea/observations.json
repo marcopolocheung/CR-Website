@@ -1,0 +1,28 @@
+[
+  {
+    "view": "count",
+    "run": "20261128T190725.833741Z-872ea890",
+    "evidence_id": "ev_21e569b4b4da967bc7b8ca674e0d23c0704e7dee25ccb46e7530dfd33933c094",
+    "target": {
+      "target_id": "108EDCB1F3AA2B919EDF02FA686CB8E3",
+      "type": "page",
+      "title": "Inventory | China Rose",
+      "url": "http://127.0.0.1:3049/internal/inventory/#count",
+      "origin": "http://127.0.0.1:3049",
+      "attached": null
+    }
+  },
+  {
+    "view": "history",
+    "run": "20261128T190732.622209Z-fe1e71e5",
+    "evidence_id": "ev_cc30cd7364778c31d455d9aa0baf2e19e2d728a6018bda939a4a07fc3dff0b29",
+    "target": {
+      "target_id": "ED8F340C7E22C0AE2A0C3CBAF592FC77",
+      "type": "page",
+      "title": "Inventory | China Rose",
+      "url": "http://127.0.0.1:3049/internal/inventory/#history",
+      "origin": "http://127.0.0.1:3049",
+      "attached": null
+    }
+  }
+]

@@ -1,0 +1,3 @@
+REA run: /home/unusn/CR/.rea/runs/20261128T190711.883294Z-ffe753fd
+Exit status: 0; original output: /home/unusn/CR/.rea/runs/20261128T190711.883294Z-ffe753fd/evidence.json
+Summary: /home/unusn/CR/.rea/runs/20261128T190711.883294Z-ffe753fd/summary.json

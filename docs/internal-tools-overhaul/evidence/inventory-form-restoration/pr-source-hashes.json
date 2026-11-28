@@ -1,0 +1,29 @@
+{
+  "base_commit": "d125670a0107ffdf80b21bddbd35487576628c33",
+  "branch": "fix/inventory-original-form",
+  "source_sha256": {
+    "src/components/internal/Inventory.tsx": "9ecf7649dbd705c874bb40b9c2bc9b02d869031ae0584b9b0543ca0675486a6a",
+    "src/components/internal/InventoryWorkspace.tsx": "fc563efb54cd024c01796368779aabded281e8dfec3d5fae70f1710072103da3",
+    "src/components/internal/inventory-count.module.css": "72d8447ff20296e8aa801d56985bb10d6b682a4fa16c492d39ad3d9e2417c107",
+    "src/lib/internal-tools/i18n/en.ts": "2900aca6908d0df1c3bb19f175f3884c3138174d0d9ff4f0028b09c63bbf7c3b",
+    "src/lib/internal-tools/i18n/es.ts": "6e88ec35b43127c844e200165b38f1400c2e1b653e3965fe1c4c0afddc7dbdf7",
+    "scripts/test-inventory-counting.py": "d020913357820d06882551e104aa151c1c1adbc3db897e9a93febc57b3c53524",
+    "scripts/test-inventory-views.py": "f02ec9ee383108dac7d37af729e0a7a0c88add75894e9397974075e4d8a685ea",
+    "scripts/test-internal-recovery.py": "5f63d78dff5369ff29852a49be294d3fd1762270598c97fd0eefecec61e3b780",
+    "scripts/test-internal-session.py": "b82d3be1284f44f0249267b30f4dcbf1083c19b604775d08106283a299475a05"
+  },
+  "deleted": [
+    "src/components/internal/InventoryCountRows.tsx"
+  ],
+  "node": "22.22.0",
+  "next": "16.1.6",
+  "build_environment": {
+    "NEXT_PUBLIC_SCHEDULE_API": "http://127.0.0.1:8787",
+    "NEXT_PUBLIC_AGENT_API": "",
+    "NEXT_PUBLIC_GA_ID": "",
+    "NEXT_PUBLIC_BASE_PATH": ""
+  },
+  "full_check_passed": 438,
+  "runtime_base": "http://127.0.0.1:3050",
+  "note": "Main-based PR excludes unmerged AI-assistant changes. Earlier artifact evidence retains its original base identity; inventory components/tests and inventory translations match that verification."
+}

@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "started_at": "20261128T191214.655407Z",
+  "project": "/tmp/cr-inventory-pr",
+  "rea_version": "6.8.0",
+  "command": [
+    "/home/unusn/.local/share/rea/bin/rea",
+    "inspect-web-page",
+    "http://127.0.0.1:9344",
+    "78B7E21B7E814AE3B44CD9B8D4B0B182",
+    "--include-accessibility-text",
+    "--include-storage-keys",
+    "--json"
+  ],
+  "output": "/tmp/cr-inventory-pr/.rea/runs/20261128T191212.814242Z-07c951a3/stdout.txt",
+  "finished_at": "20261128T191217.156860Z",
+  "exit_code": 0
+}

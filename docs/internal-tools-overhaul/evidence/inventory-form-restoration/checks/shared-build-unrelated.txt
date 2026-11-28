@@ -1,0 +1,24 @@
+
+> chinarose@0.0.2 build
+> next build && node scripts/mirror-trailing-slash.mjs
+
+▲ Next.js 16.1.6 (Turbopack)
+- Environments: .env
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 5.3s
+  Running TypeScript ...
+Failed to compile.
+
+./src/components/internal/CashHistory.tsx:163:51
+Type error: Argument of type '"assistant.unconfigured" | "assistant.rateLimited" | "assistant.failed" | "assistant.busy" | "assistant.quota"' is not assignable to parameter of type '"schedulerScreen.StaffRules" | "schedulerScreen.SetWhoCanWorkTheirAvailabilityAndTheirWeeklyLimits" | "schedulerScreen.SwitchViewsAnytimeYourEditsStayHereUntilYouLeaveThePage" | ... 1791 more ... | "inventoryForm.unsaved"'.
+  Type '"assistant.busy"' is not assignable to type '"schedulerScreen.StaffRules" | "schedulerScreen.SetWhoCanWorkTheirAvailabilityAndTheirWeeklyLimits" | "schedulerScreen.SwitchViewsAnytimeYourEditsStayHereUntilYouLeaveThePage" | ... 1791 more ... | "inventoryForm.unsaved"'.
+
+[0m [90m 161 |[39m       [33m<[39m[33mp[39m className[33m=[39m{styles[33m.[39mcovered}[33m>[39m{ask[33m.[39mcovered [33m?[39m t([32m'cash.ask.covered'[39m[33m,[39m ask[33m.[39mcovered) [33m:[39m t([32m'cash.ask.none'[39m)}[33m<[39m[33m/[39m[33mp[39m[33m>[39m
+ [90m 162 |[39m     [33m<[39m[33m/[39m[33mdiv[39m[33m>[39m}
+[31m[1m>[22m[39m[90m 163 |[39m     {ask[33m.[39mphase [33m===[39m [32m'failed'[39m [33m&&[39m [33m<[39m[33mp[39m role[33m=[39m[32m"alert"[39m[33m>[39m{t([32m`assistant.${ask.reason}`[39m)}[33m<[39m[33m/[39m[33mp[39m[33m>[39m}
+ [90m     |[39m                                                   [31m[1m^[22m[39m
+ [90m 164 |[39m   [33m<[39m[33m/[39m[33mPaper[39m[33m>[39m
+ [90m 165 |[39m }
+ [90m 166 |[39m[0m
+Next.js build worker exited with code: 1 and signal: null
