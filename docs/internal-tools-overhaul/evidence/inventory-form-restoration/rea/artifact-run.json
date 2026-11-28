@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "started_at": "20261128T190715.412837Z",
+  "project": "/home/unusn/CR",
+  "rea_version": "6.8.0",
+  "target": {
+    "path": "/tmp/cr-inventory-review/out",
+    "kind": "directory",
+    "identity_note": "The authoritative inventory and artifact digest are in REA evidence."
+  },
+  "command": [
+    "/home/unusn/.local/share/rea/bin/rea",
+    "analyze",
+    "/tmp/cr-inventory-review/out",
+    "--json",
+    "--source-path",
+    "_next/static/chunks/1e8e09701e26cc99.js"
+  ],
+  "output": "/home/unusn/CR/.rea/runs/20261128T190711.883294Z-ffe753fd/evidence.json",
+  "finished_at": "20261128T190735.782566Z",
+  "exit_code": 0,
+  "summary_exit_code": 0
+}

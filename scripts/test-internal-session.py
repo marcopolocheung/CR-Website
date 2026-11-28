@@ -304,7 +304,7 @@ with sync_playwright() as p:
     expect(page.locator('#inventory-save')).to_be_enabled()
     visible(page, '#inventory-date').fill(original_date); accept_dialog_if_any(page)
     expect(count).to_have_value('3B/2T')
-    page.locator('nav a[href="#catalog"]').click();page.locator('#inventory-edit-list').click()
+    page.locator('[data-inventory-more] > summary').click();page.locator('[data-inventory-more] nav a[href="#catalog"]').click();page.locator('#inventory-edit-list').click()
     name = page.locator('input[aria-label$=" name"]').first
     name.fill('Catalog name retained across shared lock')
     go(page, 'dashboard')
@@ -316,9 +316,9 @@ with sync_playwright() as p:
     assert recovery['baseRevision'] == 7 and recovery['sheets'][0]['items'][0]['name'] == 'Catalog name retained across shared lock'
     mode['list_rev'] = 9
     unlock(page); go(page, 'inventory')
-    page.locator('nav a[href="#count"]').click()
+    page.locator('[data-inventory-more] > summary').click();page.locator('[data-inventory-more] nav a[href="#count"]').click()
     expect(count).to_have_value('3B/2T')
-    page.locator('nav a[href="#catalog"]').click()
+    page.locator('[data-inventory-more] > summary').click();page.locator('[data-inventory-more] nav a[href="#catalog"]').click()
     expect(page.get_by_role('button', name='Resume catalog draft', exact=True)).to_be_visible()
     expect(page.locator('input[aria-label$=" name"]:visible')).to_have_count(0)
     page.get_by_role('button', name='Resume catalog draft', exact=True).click(); accept_dialog_if_any(page)

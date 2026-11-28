@@ -2,11 +2,10 @@
 import { useManagerSession } from './ManagerSession'
 import { useWorkspaceVisible } from './WorkspaceVisibility'
 
-import InventoryCountRows from './InventoryCountRows'
 import { InternalTheme } from './ui/Theme'
 import { Paper, Button } from './ui/controls'
 import styles from './inventory-count.module.css'
-import { inventoryProgressKey, readInventoryProgress, readLegacyInventory, saveInventoryProgress, validProgressCatalog, countState, inventoryProgressTotals, visibleInventory, mergeReviewedCatalog, type InventoryProgress } from '@/lib/internal-tools/inventory-progress'
+import { inventoryProgressKey, readInventoryProgress, readLegacyInventory, saveInventoryProgress, validProgressCatalog, countState, mergeReviewedCatalog, type InventoryProgress } from '@/lib/internal-tools/inventory-progress'
 import { useShellTask } from './ShellTask'
 
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
@@ -50,7 +49,7 @@ const button = 'min-h-11 px-4 py-2 rounded-lg text-sm font-medium disabled:opaci
 const cellBorder = 'border border-black'
 const chip = (on: boolean) => `min-h-11 min-w-11 px-3 rounded-lg text-sm font-semibold border ${on ? 'bg-zinc-900 text-white border-zinc-900' : 'border-gray-300 hover:bg-gray-50'}`
 // Comparison tables scroll within their view on narrow screens.
-const pastOnly = 'print:table-cell'
+const pastOnly = styles.pastColumn
 // New rows get a temporary id until the list is saved; real ids never start with "-".
 const isNewId = (id: string) => id.startsWith('-')
 let nextNewId = 0
@@ -83,7 +82,12 @@ function InventoryBook({ token, onUnlock, onLocked }: { token: string; onUnlock:
   const [status, setStatus] = useState<string | Message>(''), [busy, setBusy] = useState(false)
   const [view, setView] = useState<InventoryView>('count')
   const viewHeading = useRef<HTMLHeadingElement>(null)
-  const [orderSupplier, setOrderSupplier] = useState(''), [focusedOrder, setFocusedOrder] = useState<string | null>(null)
+  const more = useRef<HTMLDetailsElement>(null), orderHeading = useRef<HTMLHeadingElement>(null)
+  const counting = view === 'count' || view === 'orders'
+  const focusView = useCallback((next: InventoryView) => requestAnimationFrame(() => {
+    if (next === 'orders') orderHeading.current?.focus()
+    else viewHeading.current?.focus()
+  }), [])
   const [lookupDate, setLookupDate] = useState('')
   const lookupDateRef = useRef(lookupDate); lookupDateRef.current = lookupDate
   const [browse, setBrowse] = useState<{to:string;days:InventoryDay[]} | null>(null)
@@ -93,12 +97,12 @@ function InventoryBook({ token, onUnlock, onLocked }: { token: string; onUnlock:
   const [printMode, setPrintMode] = useState<PrintMode | null>(null)
   const requestedPrint = useRef<PrintMode | null>(null)
   useEffect(() => {
-    const follow = () => { if(!visible)return; setView(hashView()); requestAnimationFrame(() => viewHeading.current?.focus()) }
+    const follow = () => { if(!visible||!token)return; const next = hashView(); setView(next); focusView(next) }
     follow()
     window.addEventListener('hashchange', follow)
     window.addEventListener('popstate', follow)
     return () => { window.removeEventListener('hashchange', follow); window.removeEventListener('popstate', follow) }
-  }, [visible])
+  }, [visible, token, focusView])
   useEffect(() => {
     const before = () => flushSync(() => setPrintMode(requestedPrint.current ?? (view === 'history' ? 'history' : 'full')))
     const after = () => { requestedPrint.current = null; setPrintMode(null) }
@@ -111,7 +115,8 @@ function InventoryBook({ token, onUnlock, onLocked }: { token: string; onUnlock:
     event.preventDefault()
     // Preserve Next's history metadata so Forward never reloads the manager session.
     if(window.location.hash!==`#${next}`)window.history.pushState(window.history.state,'',`#${next}`)
-    setView(next);requestAnimationFrame(()=>viewHeading.current?.focus())
+    if (more.current) more.current.open = false
+    setView(next);focusView(next)
   }
   function printReport(mode: PrintMode) {
     requestedPrint.current = mode
@@ -121,7 +126,8 @@ function InventoryBook({ token, onUnlock, onLocked }: { token: string; onUnlock:
   const [catalogAvailable,setCatalogAvailable] = useState(false)
   const [sheets, setSheets] = useState<InventorySheet[]>(DEFAULT_SHEETS), [listRev, setListRev] = useState(0), [sharedRev, setSharedRev] = useState(0)
   const [countCatalog, setCountCatalog] = useState<InventorySheet[] | null>(null), [countCatalogRev, setCountCatalogRev] = useState(0)
-  const [section, setSection] = useState(''), [search, setSearch] = useState(''), [filter, setFilter] = useState<'all'|'remaining'|'ordering'>('all'), [focusedItem, setFocusedItem] = useState<string | null>(null)
+  // Retain legacy section metadata without filtering the restored sheet.
+  const [section, setSection] = useState('')
   const [draft, setDraft] = useState<InventorySheet[] | null>(null), [picked, setPicked] = useState<string[]>([])
   const draftRef = useRef(draft); draftRef.current = draft
   const dateRef = useRef(date); dateRef.current = date
@@ -181,7 +187,7 @@ function InventoryBook({ token, onUnlock, onLocked }: { token: string; onUnlock:
   },[onLocked,token])
 
   function readLocal(next:string, global?:{date:string;counts:InventoryCounts}) {
-    mutation.current++;hasLocal.current=false;setAcknowledged(null);setHistoryReady(false);setHistory([]);setFocusedItem(null);setSearch('');setFilter('all');setPicked([])
+    mutation.current++;hasLocal.current=false;setAcknowledged(null);setHistoryReady(false);setHistory([]);setPicked([])
     let localCounts:InventoryCounts={},localCatalog:InventorySheet[]|null=null,localSkipped=new Set<string>(),localSection='',revision=0,ready=false
     const originals:{key:string;raw:string}[]=[];let readDenied=false
     try {
@@ -360,7 +366,6 @@ function InventoryBook({ token, onUnlock, onLocked }: { token: string; onUnlock:
   const setInv=(item:InventoryItem,inv:string)=>{changed();setSkipped(old=>{const next=new Set(old);next.delete(item.id);return next});setCounts(current=>({...current,[item.id]:{inv,order:suggestOrder(item.use,inv)}}))}
   const setOrder=(item:InventoryItem,order:string)=>{changed();setCounts(current=>({...current,[item.id]:{...current[item.id],inv:current[item.id]?.inv??'',order}}))}
   const setDone=(item:InventoryItem,done:boolean)=>{changed();setCounts(current=>({...current,[item.id]:{...current[item.id],done}}))}
-  const setSkip=(item:InventoryItem,skip:boolean)=>{if(skip&&countState(countsRef.current,skippedRef.current,item.id)!=='untouched')return;changed();setSkipped(old=>{const next=new Set(old);if(skip)next.add(item.id);else next.delete(item.id);return next})}
   const clearCounts=async()=>{if(!historyReady&&!hasLocal.current)return;const at=mutation.current,day=dateRef.current,generation=sessionRef.current.generation,source=countsRef.current;if(!await confirmation.ask({key:'inventoryCount.clearConfirm'},true))return;if(at!==mutation.current||day!==dateRef.current||generation!==sessionRef.current.generation||source!==countsRef.current)return;changed();setCounts({});setSkipped(new Set())}
 
   const adoptCatalog=async()=>{
@@ -372,14 +377,13 @@ function InventoryBook({ token, onUnlock, onLocked }: { token: string; onUnlock:
       if(raw===null)throw new Error('storage')
       localStorage.setItem(key,raw);if(localStorage.getItem(key)!==raw)throw new Error('storage')
       const merged=mergeReviewedCatalog(captured,current)
-      setCatalogArchives(old=>[...old,{key,raw}]);setCountCatalog(merged);catalogRef.current=merged;setCountCatalogRev(listRev);setSection(value=>merged.some(sheet=>sheet.id===value)?value:'');setFocusedItem(null);changed()
+      setCatalogArchives(old=>[...old,{key,raw}]);setCountCatalog(merged);catalogRef.current=merged;setCountCatalogRev(listRev);setSection(value=>merged.some(sheet=>sheet.id===value)?value:'');changed()
     }catch{setDeviceFailed(true);setDeviceSaved(false)}
   }
 
   useShellTask('inventory', { context: token ? `CR3 · ${date}` : null, onLock: token ? onLocked : undefined })
   const past = history.filter(d => d.date < date).slice(0, PAST_COLUMNS).reverse()
   const catalog=countCatalog??[]
-  const totals=inventoryProgressTotals(catalog,counts,skipped)
   const differences=countCatalog&&catalogAvailable?inventoryComparison(countCatalog,sheets,tr):[]
   const canAdopt=!!countCatalog&&catalogAvailable&&(countCatalogRev!==listRev||inventoryComparison(countCatalog,mergeReviewedCatalog(countCatalog,sheets),tr).length>0)
   const currentIds=new Set(sheets.flatMap(sheet=>sheet.items.map(item=>item.id)))
@@ -387,16 +391,8 @@ function InventoryBook({ token, onUnlock, onLocked }: { token: string; onUnlock:
   const knownIds=new Set(catalog.flatMap(sheet=>sheet.items.map(item=>item.id)))
   const orphanIds=[...new Set([...Object.keys(counts),...skipped])].filter(id=>!knownIds.has(id))
   const suppliers = [...new Set(catalog.flatMap(sh => sh.items.flatMap(i => supplierCodes(i.sup))))]
-  const shown = visibleInventory(catalog,counts,skipped,{suppliers:picked.filter(code=>suppliers.includes(code)),section,search,mode:filter,pinnedId:focusedItem})
-  const orderCatalog = filterBySupplier(catalog, orderSupplier ? [orderSupplier] : [])
-  const orders = ordersBySupplier(orderCatalog, counts)
-  // A cleared override must stay editable until focus leaves its row.
-  const editingOrder = orderCatalog.flatMap(sheet=>sheet.items).find(item=>item.id===focusedOrder)
-  if (editingOrder && !orders.some(group=>group.lines.some(line=>line.item.id===editingOrder.id))) {
-    let group = orders.find(group=>group.sup===(editingOrder.sup||'No supplier'))
-    if (!group) { group={sup:editingOrder.sup||'No supplier',lines:[]}; orders.push(group) }
-    group.lines.push({item:editingOrder,order:counts[editingOrder.id]?.order??'',done:!!counts[editingOrder.id]?.done})
-  }
+  const shown = filterBySupplier(catalog, picked.filter(code=>suppliers.includes(code)))
+  const orders = ordersBySupplier(shown, counts)
   const fullOrders = ordersBySupplier(catalog, counts)
   const orderText = [`CR3 order ${date}`, ...orders.map(g => `\n${g.sup}\n${g.lines.map(l => `  ${l.item.name}: ${l.order}`).join('\n')}`)].join('\n')
   const selected = browse?.days.find(day => day.date === selectedDate)
@@ -418,60 +414,58 @@ function InventoryBook({ token, onUnlock, onLocked }: { token: string; onUnlock:
       {!token && visible && <CodeGate onUnlock={onUnlock} title={tr('nav.inventory')} />}
       <div hidden={!token}>
         <div className={styles.screen}>
-          <nav aria-label={tr('inventoryViews.navigation')} className={styles.views}>
-            {VIEWS.map(value=><a key={value} href={`#${value}`} aria-current={view===value?'page':undefined}
-              onClick={event=>openView(event,value)}>{tr(`inventoryViews.${value}`)}</a>)}
-          </nav>
+          {!counting&&<a className={styles.back} href="#count" onClick={event=>openView(event,'count')}>{tr('inventoryForm.back')}</a>}
           <div className={styles.context}>
             <div><label htmlFor="inventory-date">{tr('inventoryCount.date')}</label>
               <input id="inventory-date" type="date" value={date} onChange={event=>changeDate(event.target.value)} /></div>
-            {(view==='count'||view==='orders')&&<>
+            {counting&&<>
               <Button id="inventory-save" onClick={save} variant="primary" disabled={busy||!canCount}>{tr('inventoryCount.save')}</Button>
               <Button data-print-full disabled={!countCatalog} onClick={()=>printReport('full')}>{tr('inventoryViews.printFull')}</Button>
             </>}
+            <details ref={more} className={styles.more} data-inventory-more>
+              <summary>{tr('inventoryForm.more')}</summary>
+              <div className={styles.moreContents}>
+                <nav aria-label={tr('inventoryViews.navigation')}>
+                  {VIEWS.map(value=><a key={value} href={`#${value}`} aria-current={view===value?'page':undefined}
+                    onClick={event=>openView(event,value)}>{tr(`inventoryViews.${value}`)}</a>)}
+                </nav>
+                {counting&&<>
+                  <Button disabled={!countCatalog} onClick={()=>printReport('checklist')}>{tr('inventoryViews.printChecklist')}</Button>
+                  <Button disabled={busy||!canCount} onClick={()=>void clearCounts()}>{tr('inventoryCount.clear')}</Button>
+                </>}
+                <details data-inventory-recovery>
+                  <summary>{tr('inventoryForm.recovery')}</summary>
+                  <Button disabled={!countCatalog} onClick={()=>{const value=envelope();if(value)downloadDraftSource(JSON.stringify(value))}}>{tr('inventoryCount.downloadProgress')}</Button>
+                  {recoverySources.length>0&&<details><summary>{tr('inventoryCount.recovery')}</summary><p>{tr('inventoryCount.recoveryNote')}</p>{recoverySources.map(source=><div key={source.key}><p className="break-all">{source.key}</p><Button onClick={()=>downloadDraftSource(source.raw)}>{tr('drafts.downloadSource')}</Button></div>)}</details>}
+                  {!!catalogArchives.length&&<details><summary>{tr('inventoryCount.archives')}</summary>{catalogArchives.map(source=><div key={source.key}><p className="break-all">{source.key}</p><Button onClick={()=>downloadDraftSource(source.raw)}>{tr('drafts.downloadSource')}</Button></div>)}</details>}
+                </details>
+              </div>
+            </details>
           </div>
-          <h2 data-inventory-heading ref={viewHeading} tabIndex={-1} className={styles.viewHeading}>{tr(`inventoryViews.${view}`)}</h2>
-          <p role="status" className="my-3">{typeof status==='string'?status:tr(status.key,status.params)}</p>
+          <h2 data-inventory-heading ref={viewHeading} tabIndex={-1} className={counting?'sr-only':styles.viewHeading}>{tr(`inventoryViews.${view}`)}</h2>
+          <p role="status" className={styles.saveStatus}>{status ? (typeof status==='string'?status:tr(status.key,status.params)) : canCount ? tr(workingSaved?'inventoryForm.saved':deviceSaved?'inventoryForm.deviceSaved':'inventoryForm.unsaved') : ''}</p>
+          {deviceFailed&&<p role="alert" className="my-3 text-red-800">{tr('inventoryCount.deviceFailed')} <button className="underline" onClick={()=>{if(more.current)more.current.open=true;const recovery=more.current?.querySelector<HTMLDetailsElement>('[data-inventory-recovery]');if(recovery){recovery.open=true;recovery.querySelector('summary')?.focus()}}}>{tr('inventoryForm.recovery')}</button></p>}
 
-          <section hidden={view!=='count'} data-inventory-view="count">
-            <p>{tr('inventoryCount.units')}</p><p className="my-3">{tr('inventoryCount.deviceOnly')}</p>
-            {deviceFailed&&<p role="alert" className="my-3 text-red-800">{tr('inventoryCount.deviceFailed')}</p>}
-            <p data-inventory-device>{tr(deviceSaved?'inventoryCount.deviceSaved':'inventoryCount.devicePending')}</p>
-            <dl className={styles.progress} aria-label={tr('inventoryCount.progress')} data-inventory-progress>
-              {(['entered','enough','skipped','remaining','total'] as const).map(key=><div key={key}><dt>{tr(`inventoryCount.${key}`)}</dt><dd data-inventory-total={key}>{totals[key]}</dd></div>)}
-            </dl>
-            {recoverySources.length>0&&<details><summary>{tr('inventoryCount.recovery')}</summary><p>{tr('inventoryCount.recoveryNote')}</p>{recoverySources.map(source=><div key={source.key}><p className="break-all">{source.key}</p><Button onClick={()=>downloadDraftSource(source.raw)}>{tr('drafts.downloadSource')}</Button></div>)}</details>}
-            <details><summary>{tr('inventoryCount.currentCopy')}</summary><Button disabled={!countCatalog} onClick={()=>{const value=envelope();if(value)downloadDraftSource(JSON.stringify(value))}}>{tr('inventoryCount.downloadProgress')}</Button></details>
+          <section hidden={!counting} data-inventory-view="count">
             {canAdopt&&<p className="my-3"><a href="#catalog" onClick={event=>openView(event,'catalog')} className="underline">{tr('inventoryCount.catalogChanged')}</a></p>}
             {!!catalogSource&&<p className="my-3"><a href="#catalog" onClick={event=>openView(event,'catalog')} className="underline">{tr('session.catalogDraft')}</a></p>}
             {!!orphanIds.length&&<details data-inventory-orphans><summary>{tr('inventoryCount.orphans')}</summary><ul>{orphanIds.map(id=><li key={id}>{id}: {counts[id]?.inv??'—'} · {counts[id]?.order??'—'}{skipped.has(id)&&` · ${tr('inventoryCount.state.skipped')}`}</li>)}</ul></details>}
             {!countCatalog&&<div><p role="status">{tr(busy?'inventoryCount.loadingCatalog':'inventoryCount.catalogUnavailable')}</p><Button disabled={busy} onClick={()=>loadRemote(date)}>{tr('inventoryCount.retryLoad')}</Button></div>}
-            <div className={styles.filters}>
-              <div><label htmlFor="inventory-search">{tr('inventoryCount.search')}</label><input id="inventory-search" type="search" value={search} onChange={event=>{setFocusedItem(null);setSearch(event.target.value)}}/></div>
-              <div><label htmlFor="inventory-section">{tr('inventoryCount.section')}</label><select id="inventory-section" value={section} onChange={event=>{setFocusedItem(null);setSection(event.target.value)}}><option value="">{tr('inventoryCount.allSections')}</option>{catalog.map(sheet=><option key={sheet.id} value={sheet.id}>{sheet.title||sheet.id}</option>)}</select></div>
-              <div><label htmlFor="inventory-filter">{tr('inventoryCount.filter')}</label><select id="inventory-filter" value={filter} onChange={event=>{setFocusedItem(null);setFilter(event.target.value as typeof filter)}}><option value="all">{tr('inventoryCount.all')}</option><option value="remaining">{tr('inventoryCount.remaining')}</option><option value="ordering">{tr('inventoryCount.needsOrdering')}</option></select></div>
-            </div>
-            <div role="group" aria-label={tr('inventoryCount.showSuppliers')} className="flex flex-wrap items-center gap-2 mb-6">
+            <div role="group" aria-label={tr('inventoryCount.showSuppliers')} className={styles.suppliers}>
               <span>{tr('inventoryCount.supplierFilter')}:</span>
               <button type="button" aria-pressed={!picked.length} onClick={()=>setPicked([])} className={chip(!picked.length)}>{tr('inventoryCount.all')}</button>
               {suppliers.map(code=><button key={code} type="button" aria-pressed={picked.includes(code)} onClick={()=>setPicked(values=>values.includes(code)?values.filter(c=>c!==code):[...values,code])} className={chip(picked.includes(code))}>{code}</button>)}
             </div>
-            <Paper emphasis="active">
-              {!shown.length&&countCatalog&&<p>{tr('inventoryCount.noRows')}</p>}
-              {!historyReady&&!hasLocal.current&&<p role="status">{tr(busy?'inventoryCount.loadingDay':'inventoryCount.dayUnavailable')} {!busy&&<Button onClick={()=>loadRemote(date)}>{tr('inventoryCount.retryLoad')}</Button>}</p>}
-              <fieldset disabled={!canCount} className="min-w-0"><InventoryCountRows sheets={shown} counts={counts} skipped={skipped} retained={retainedIds} onInv={setInv} onOrder={setOrder} onSkip={setSkip} onFocus={setFocusedItem}/></fieldset>
-            </Paper>
-            <div className="my-5 flex flex-wrap gap-3"><Button id="inventory-save-bottom" variant="primary" disabled={busy||!canCount} onClick={save}>{tr('inventoryCount.saveBottom')}</Button><Button disabled={busy||!canCount} onClick={()=>void clearCounts()}>{tr('inventoryCount.clear')}</Button></div>
-          </section>
-
-          <section hidden={view!=='orders'} data-inventory-view="orders">
-            <p>{tr('inventoryViews.manual')}</p>
-            <div className={styles.context}>
-              <div><label htmlFor="inventory-order-supplier">{tr('inventoryViews.checklistSupplier')}</label><select id="inventory-order-supplier" value={orderSupplier} onChange={event=>setOrderSupplier(event.target.value)}><option value="">{tr('inventoryCount.all')}</option>{[...new Set([...suppliers,...(orderSupplier?[orderSupplier]:[])])].map(code=><option key={code}>{code}</option>)}</select></div>
-              <Button disabled={!orders.length} onClick={()=>navigator.clipboard.writeText(orderText).then(()=>setStatus({key:'inventoryCount.copied'}),()=>setStatus({key:'inventoryCount.copyFailed'}))}>{tr('inventoryCount.copy')}</Button>
-              <Button disabled={!countCatalog} onClick={()=>printReport('checklist')}>{tr('inventoryViews.printChecklist')}</Button>
-            </div>
-            <Paper emphasis="active"><fieldset disabled={!canCount} className="min-w-0"><OrderChecklist orders={orders} counts={counts} onDone={setDone} onOrder={setOrder} onFocusOrder={setFocusedOrder}/></fieldset></Paper>
+            {!historyReady&&!hasLocal.current&&countCatalog&&<p role="status">{tr(busy?'inventoryCount.loadingDay':'inventoryCount.dayUnavailable')} {!busy&&<Button onClick={()=>loadRemote(date)}>{tr('inventoryCount.retryLoad')}</Button>}</p>}
+            {!shown.length&&countCatalog&&<p>{tr('inventoryCount.noRows')}</p>}
+            <fieldset disabled={!canCount} className="min-w-0">{shown.map(sheet=><SheetTable key={sheet.id} sheet={sheet} date={date} past={past} counts={counts} skipped={skipped} onInv={setInv} onOrder={setOrder} retained={retainedIds}/>)}</fieldset>
+            <div className="my-5"><Button id="inventory-save-bottom" disabled={busy||!canCount} onClick={save}>{tr('inventoryCount.saveBottom')}</Button></div>
+            <section data-inventory-view="orders" className={styles.orderList}>
+              <div className={styles.orderHeader}><h2 ref={orderHeading} tabIndex={-1}>{tr('inventoryCount.orderList')} · {shortDate(date)}</h2>
+                <Button disabled={!orders.length} onClick={()=>navigator.clipboard.writeText(orderText).then(()=>setStatus({key:'inventoryCount.copied'}),()=>setStatus({key:'inventoryCount.copyFailed'}))}>{tr('inventoryCount.copy')}</Button>
+              </div>
+              <fieldset disabled={!canCount} className="min-w-0"><OrderChecklist orders={orders} onDone={setDone}/></fieldset>
+            </section>
           </section>
 
           <section hidden={view!=='catalog'} data-inventory-view="catalog">
@@ -487,7 +481,7 @@ function InventoryBook({ token, onUnlock, onLocked }: { token: string; onUnlock:
               {catalogAvailable?<Paper emphasis="active"><CatalogTables sheets={sheets}/></Paper>:<div><p>{tr(busy?'inventoryCount.loadingCatalog':'inventoryCount.catalogUnavailable')}</p><Button disabled={busy} onClick={()=>loadRemote(date)}>{tr('inventoryCount.retryLoad')}</Button></div>}
             </>}
             {countCatalog&&<details className="my-5" data-inventory-catalog-difference><summary>{tr('inventoryCount.catalogChanged')}</summary><p>{tr('inventoryCount.catalogSnapshot',{revision:countCatalogRev})}</p><p>{tr('inventoryCount.retained')}</p><Button disabled={busy||!!draft||!canAdopt||!canCount} onClick={()=>void adoptCatalog()}>{tr('inventoryCount.adopt')}</Button><ul>{differences.map(row=><li key={row.id} className="break-words"><strong>{row.label}</strong> <code>{row.id}</code>: {row.yours} → {row.theirs}</li>)}</ul>{!differences.length&&<p>{tr('inventoryViews.noDifferences')}</p>}</details>}
-            {!!catalogArchives.length&&<details><summary>{tr('inventoryCount.archives')}</summary>{catalogArchives.map(source=><div key={source.key}><p className="break-all">{source.key}</p><Button onClick={()=>downloadDraftSource(source.raw)}>{tr('drafts.downloadSource')}</Button></div>)}</details>}
+
           </section>
 
           <section hidden={view!=='history'} data-inventory-view="history">
@@ -515,7 +509,7 @@ function InventoryBook({ token, onUnlock, onLocked }: { token: string; onUnlock:
 
         <div className={styles.printSheets}>
           {(printMode===null||printMode==='full')&&<><h2>CR3 inventory · {date}</h2><p>{workingLabel}</p><p>{tr('inventoryViews.workingCatalog',{revision:countCatalogRev})}</p>{reportCatalog.map(sheet=><SheetTable key={sheet.id} sheet={sheet} date={date} past={past} counts={counts} onInv={setInv} onOrder={setOrder} retained={retainedIds} columnState={workingLabel} readOnly/>)}<h2>{tr('inventoryCount.orderList')} · {shortDate(date)}</h2><p>{tr('inventoryViews.manual')}</p><OrderChecklist orders={fullOrders}/></>}
-          {printMode==='checklist'&&<><h2>CR3 {tr('inventoryViews.orders')} · {date}</h2><p>{tr('inventoryViews.checklistSupplier')}: {orderSupplier||tr('inventoryCount.all')}</p><p>{tr('inventoryViews.manual')}</p><OrderChecklist orders={orders}/></>}
+          {printMode==='checklist'&&<><h2>CR3 {tr('inventoryViews.orders')} · {date}</h2><p>{tr('inventoryViews.checklistSupplier')}: {picked.join(', ')||tr('inventoryCount.all')}</p><p>{tr('inventoryViews.manual')}</p><OrderChecklist orders={orders}/></>}
           {printMode==='history'&&(selected?<><h2>CR3 · {tr('inventoryViews.savedRecord',{date:selected.date})}</h2><p>{tr('inventoryViews.savedTime',{time:selected.updatedAt})}</p><CatalogProvenance source={savedLabels.source} revision={savedLabels.revision} available={catalogAvailable||savedLabels.source==='device'}/>{savedReportCatalog.map(sheet=><SheetTable key={sheet.id} sheet={sheet} date={selected.date} past={selectedPast} counts={selected.counts} onInv={setInv} onOrder={setOrder} columnState={tr('inventoryViews.savedColumn')} showIds readOnly/>)}<h2>{tr('inventoryCount.orderList')} · {selected.date}</h2><p>{tr('inventoryViews.manual')}</p><OrderChecklist orders={ordersBySupplier(savedReportCatalog,selected.counts)}/></>:<p>{tr('inventoryViews.empty')}</p>)}
         </div>
       </div>
@@ -523,12 +517,11 @@ function InventoryBook({ token, onUnlock, onLocked }: { token: string; onUnlock:
   )
 }
 
-function OrderChecklist({orders,counts,onDone,onOrder,onFocusOrder}:{orders:ReturnType<typeof ordersBySupplier>;counts?:InventoryCounts;onFocusOrder?:(id:string|null)=>void;onDone?:(item:InventoryItem,done:boolean)=>void;onOrder?:(item:InventoryItem,order:string)=>void}) {
+function OrderChecklist({orders,onDone}:{orders:ReturnType<typeof ordersBySupplier>;onDone?:(item:InventoryItem,done:boolean)=>void}) {
   const {t}=useInternalLanguage()
   return <div data-inventory-orders>{!orders.length?<p>{t('inventoryCount.noOrders')}</p>:orders.map(group=><section key={group.sup} className="my-5 break-inside-avoid"><h3 className="font-bold border-b border-black mb-2">{group.sup}</h3><ul>{group.lines.map(line=><li key={line.item.id} className={styles.checklistRow}>
-    {onDone?<label className={styles.mark}><input type="checkbox" aria-label={`${line.item.name} ${t('inventoryCount.ordered')}`} checked={line.done} onChange={event=>onDone(line.item,event.target.checked)}/><span>{t('inventoryCount.ordered')}</span></label>:<span>{line.done?t('inventoryCount.ordered'):'□'}</span>}
-    <span className={line.done?'line-through':''}>{line.item.name}</span>
-    {onOrder?<input type="text" aria-label={`${line.item.name} ${t('inventoryViews.overrideLabel')}`} value={counts?.[line.item.id]?.order??line.order} maxLength={12} onFocus={()=>onFocusOrder?.(line.item.id)} onBlur={()=>onFocusOrder?.(null)} onChange={event=>onOrder(line.item,event.target.value)}/>:<strong>{line.order}</strong>}
+    {onDone?<label className={styles.mark}><input type="checkbox" aria-label={`${line.item.name} ${t('inventoryCount.ordered')}`} checked={line.done} onChange={event=>onDone(line.item,event.target.checked)}/><span className={line.done?'line-through':''}>{line.item.name}</span>{line.done&&<span className={styles.marked}>{t('inventoryCount.ordered')}</span>}</label>:<span>{line.done?t('inventoryCount.ordered'):'□'} {line.item.name}</span>}
+    <strong className={INK}>{line.order}</strong>
   </li>)}</ul></section>)}</div>
 }
 
@@ -623,6 +616,7 @@ function SheetTable({
   retained,
   columnState,
   showIds,
+  skipped = new Set<string>(),
 }: {
   sheet: InventorySheet
   date: string
@@ -634,19 +628,21 @@ function SheetTable({
   retained?: ReadonlySet<string>
   columnState?: string
   showIds?: boolean
+  skipped?: ReadonlySet<string>
 }) {
+  const {t:tr}=useInternalLanguage()
   const columns = [...past.map(d => d.date), date]
   return (
-    <section className="mb-10 overflow-x-auto print:overflow-visible print:break-after-page">
-      <div className="w-max max-w-full">
+    <section className={styles.sheet}>
+      <div className={styles.sheetScroll} tabIndex={readOnly?undefined:0} role={readOnly?undefined:"region"} aria-label={readOnly?undefined:sheet.title||sheet.id}>
       {sheet.title && (
         <div className="flex justify-between items-end gap-4 mb-1 font-bold">
           <h2 className="underline">{sheet.title}</h2>
-          <span>ACCOUNT # : {sheet.account}</span>
+          {sheet.account&&<span>ACCOUNT # : {sheet.account}</span>}
         </div>
       )}
       <table className="border-collapse border-2 border-black text-sm bg-white font-sans">
-        <colgroup><col />{sheet.showSup&&<col data-inventory-supplier/>}<col data-inventory-use/>{columns.flatMap(d=>[<col key={`${d}-inv`}/>,<col key={`${d}-order`}/>])}</colgroup>
+        <colgroup><col />{sheet.showSup&&<col data-inventory-supplier/>}<col data-inventory-use/>{columns.flatMap(d=>[<col className={d!==date?pastOnly:undefined} key={`${d}-inv`}/>,<col className={d!==date?pastOnly:undefined} key={`${d}-order`}/>])}</colgroup>
         <thead>
           <tr>
             <th className="border-0" colSpan={sheet.showSup ? 3 : 2} />
@@ -667,7 +663,7 @@ function SheetTable({
           {sheet.items.map(item => {
             const cell = counts[item.id] ?? { inv: '', order: '' }
             return (
-              <tr key={item.id} className={item.gray ? GRAY : ''}>
+              <tr key={item.id} data-count-id={!readOnly?item.id:undefined} data-count-state={!readOnly?countState(counts,skipped,item.id):undefined} className={item.gray ? GRAY : ''}>
                 <th scope="row" className={`${cellBorder} px-2 py-1 font-bold text-center`}>
                   {item.name}
                   {showIds?<span className="block font-normal text-xs">ID: {item.id}</span>:retained?.has(item.id)&&<span className="block font-normal text-xs">Retained ID: {item.id}</span>}
@@ -681,7 +677,8 @@ function SheetTable({
                 <td className={`${cellBorder} p-0 w-20`}>
                   <div className="flex items-center">
                     {readOnly?<span className="p-1 break-words">{cell.inv}</span>:<input
-                      aria-label={`${item.name} inventory`}
+                      id={`inventory-on-hand-${item.id}`}
+                      aria-label={`${item.name} ${tr('inventoryCount.onHand')}`}
                       value={cell.inv}
                       maxLength={12}
                       onChange={e => onInv(item, e.target.value)}
@@ -690,7 +687,8 @@ function SheetTable({
                     {!readOnly && !cell.inv && (
                       <button
                         onClick={() => onInv(item, CHECK)}
-                        aria-label={`${item.name}: enough`}
+                        aria-label={`${item.name}: ${tr('inventoryCount.enough')}`}
+                        type="button"
                         className="w-8 text-gray-500 hover:text-blue-800 print:hidden"
                       >
                         {CHECK}
@@ -700,7 +698,8 @@ function SheetTable({
                 </td>
                 <td className={`${cellBorder} p-0 w-16`}>
                   {readOnly?<span className="p-1 break-words">{cell.order}</span>:<input
-                    aria-label={`${item.name} order`}
+                    id={`inventory-order-${item.id}`}
+                    aria-label={`${item.name} ${tr('inventoryCount.order')}`}
                     value={cell.order}
                     maxLength={12}
                     onChange={e => onOrder(item, e.target.value)}
@@ -721,8 +720,8 @@ function PairHeader({ past }: { past: boolean }) {
   const hide = past ? pastOnly : ''
   return (
     <>
-      <th scope="col" className={`${cellBorder} px-2 py-1 ${hide}`}>INV</th>
-      <th scope="col" className={`${cellBorder} px-2 py-1 ${hide}`}>ORDER</th>
+      <th scope="col" className={`${cellBorder} px-2 py-1 whitespace-nowrap ${hide}`}>INV</th>
+      <th scope="col" className={`${cellBorder} px-2 py-1 whitespace-nowrap ${hide}`}>ORDER</th>
     </>
   )
 }

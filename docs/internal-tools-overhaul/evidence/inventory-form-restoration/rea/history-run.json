@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "started_at": "20261128T190734.578536Z",
+  "project": "/home/unusn/CR",
+  "rea_version": "6.8.0",
+  "command": [
+    "/home/unusn/.local/share/rea/bin/rea",
+    "inspect-web-page",
+    "http://127.0.0.1:9344",
+    "ED8F340C7E22C0AE2A0C3CBAF592FC77",
+    "--include-accessibility-text",
+    "--include-storage-keys",
+    "--json"
+  ],
+  "output": "/home/unusn/CR/.rea/runs/20261128T190732.622209Z-fe1e71e5/stdout.txt",
+  "finished_at": "20261128T190736.774103Z",
+  "exit_code": 0
+}

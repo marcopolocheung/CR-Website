@@ -47,11 +47,11 @@ with sync_playwright() as p:
     page.goto(base+'/internal/inventory/');page.wait_for_load_state('networkidle')
     def unlock():
         page.locator('#cashout-code').fill(TOKEN);page.get_by_role('button',name='Unlock',exact=True).click();page.wait_for_load_state('networkidle')
-    unlock();page.locator('a[href="#catalog"]').click();page.get_by_role('button',name='Edit catalog',exact=True).click()
+    unlock();page.locator('[data-inventory-more] > summary').click();page.locator('[data-inventory-more] nav a[href="#catalog"]').click();page.get_by_role('button',name='Edit item list',exact=True).click()
     name=page.locator('input[aria-label$=" name"]').first
     name.fill('Local retained item')
-    # In-app navigation cancels without changing the page or entered fields.
-    page.evaluate("() => { const a=document.createElement('a');a.href='/scheduler-demo';a.textContent='Recovery navigation fixture';document.body.append(a) }")
+    # Leaving the retained shell cancels without changing the page or entered fields.
+    page.evaluate("() => { const a=document.createElement('a');a.href='/';a.textContent='Recovery navigation fixture';document.body.append(a) }")
     page.get_by_role('link',name='Recovery navigation fixture',exact=True).click()
     dialog=page.get_by_role('dialog')
     expect(dialog).to_contain_text('without a reliable device copy')
@@ -107,9 +107,9 @@ with sync_playwright() as p:
     assert exported['baseRevision']==1 and TOKEN not in json.dumps(exported)
     page.get_by_role('button',name='Usar la versión del servidor',exact=True).click()
     dialog.get_by_role('button',name='Usar la versión del servidor',exact=True).click()
-    expect(page.get_by_role('button',name='Editar catálogo',exact=True)).to_be_focused()
+    expect(page.get_by_role('button',name='Editar lista de artículos',exact=True)).to_be_focused()
     page.get_by_role('button',name='English',exact=True).click()
-    page.get_by_role('button',name='Edit catalog',exact=True).click()
+    page.get_by_role('button',name='Edit item list',exact=True).click()
     expect(name).to_have_value('Other editor item')
     name.fill('Reviewed new edit')
     # Two immediate clicks issue one request while the server response is held.
@@ -122,10 +122,10 @@ with sync_playwright() as p:
     assert pending
     held,headers=pending.pop();mode['list_rev']=3;mode['list']=puts[-1]['sheets']
     held.fulfill(status=200,json={'rev':3},headers=headers)
-    expect(page.get_by_role('button',name='Edit catalog',exact=True)).to_be_visible()
+    expect(page.get_by_role('button',name='Edit item list',exact=True)).to_be_visible()
     # Successful acknowledgment clears this editor's navigation warning.
     page.get_by_role('link',name='Recovery navigation fixture',exact=True).click()
-    page.wait_for_url(lambda url: urlparse(url).path.rstrip('/') == '/scheduler-demo')
+    page.wait_for_url(lambda url: urlparse(url).path.rstrip('/') == '')
     # Cash-out retains an in-memory copy through auth failure even when device writes fail.
     page.goto(base+'/internal/bookkeeping/');page.wait_for_load_state('networkidle');unlock()
     page.locator('#draft-preparer').fill('Recovery preparer');page.get_by_role('button',name='Start new draft',exact=True).click()
