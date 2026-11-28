@@ -3,22 +3,24 @@ import { resolveIntents, type AssistantIntent, type AssistantProposal, type Sche
 import type { CashFigure } from '../../src/lib/assistant-client'
 import type { CashoutDay } from './index'
 
-// shortcut: the "latest" alias follows Google's newest Flash-Lite release; pin a versioned id if answers start to drift.
-export const ASSISTANT_MODEL = 'gemini-flash-lite-latest'
-// Gemini's OpenAI-compatible endpoint: a stable request shape with no SDK in the dashboard bundle.
-export const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'
+export const ASSISTANT_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast'
+/** Cloudflare Workers AI login: an API token limited to Workers AI, and the account it belongs to. */
+export type WorkersAi = { token: string; accountId: string }
 
 const nullable = (type: string) => ({ type: [type, 'null'] })
 const objectSchema = (properties: Record<string, unknown>) =>
   ({ type: 'object', additionalProperties: false, required: Object.keys(properties), properties })
 
 /** One structured-output call. Throws on an HTTP error, a cut-off or blocked reply, or bad JSON; the route turns that into a 502. */
-async function ask<T>(apiKey: string, system: string, content: string, schema: Record<string, unknown>): Promise<T> {
-  const response = await fetch(GEMINI_URL, {
+async function ask<T>(ai: WorkersAi, system: string, content: string, schema: Record<string, unknown>): Promise<T> {
+  // The OpenAI-compatible endpoint: a stable request shape with no SDK in the dashboard bundle.
+  const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ai.accountId}/ai/v1/chat/completions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ai.token}` },
     body: JSON.stringify({
       model: ASSISTANT_MODEL,
+      // The default of 256 cuts answers off. Prompt and reply together must fit in 24,000 tokens.
+      max_tokens: 2000,
       messages: [{ role: 'system', content: system }, { role: 'user', content }],
       response_format: { type: 'json_schema', json_schema: { name: 'reply', strict: true, schema } },
     }),
@@ -143,10 +145,12 @@ const figureSchema = objectSchema({
   store: nullable('string'), date: nullable('string'), cashier: nullable('string'),
 })
 
-export async function answerCashQuestion(apiKey: string, question: string, days: CashoutDay[], today: string) {
+export async function answerCashQuestion(ai: WorkersAi, question: string, days: CashoutDay[], today: string) {
   const dates = days.map(day => day.date).sort()
-  const reply = await ask<{ answer: string; figures?: FigurePick[] }>(apiKey, CASH_SYSTEM, JSON.stringify({ today, question, ...cashContext(days) }),
+  const reply = await ask<{ answer: string; figures?: FigurePick[] }>(ai, CASH_SYSTEM, JSON.stringify({ today, question, ...cashContext(days) }),
     objectSchema({ language: { type: 'string', enum: ['English', 'Spanish'] }, answer: { type: 'string' }, figures: { type: 'array', items: figureSchema } }))
+  // Workers AI doesn't guarantee the schema, so check before using the reply.
+  if (typeof reply?.answer !== 'string') throw new Error('assistant_format')
   const figures = pickFigures(days, Array.isArray(reply.figures) ? reply.figures : [])
   return { answer: reply.answer, coveredDates: dates.length ? { from: dates[0], to: dates.at(-1)! } : null, ...(figures.length ? { figures } : {}) }
 }
@@ -174,15 +178,16 @@ const operationSchema = objectSchema({
 })
 
 /** The model only reads the request; resolveIntents finds the spots, and the browser re-checks every rule before applying. */
-export async function proposeScheduleChanges(apiKey: string, draft: ScheduleAssistantRequest): Promise<AssistantProposal> {
+export async function proposeScheduleChanges(ai: WorkersAi, draft: ScheduleAssistantRequest): Promise<AssistantProposal> {
   const content = JSON.stringify({
     request: draft.text,
     employees: draft.employees.map(({ id, name }) => ({ id, name })),
     dates: [...new Map(draft.slots.map(s => [s.date, { day: s.day, date: s.date }])).values()],
     positions: [...new Set(draft.slots.map(s => s.role))],
   })
-  const raw = await ask<{ reply: string; operations: AssistantIntent[] }>(apiKey, SCHEDULE_SYSTEM, content,
+  const raw = await ask<{ reply: string; operations: AssistantIntent[] }>(ai, SCHEDULE_SYSTEM, content,
     objectSchema({ reply: { type: 'string' }, operations: { type: 'array', items: operationSchema } }))
+  if (typeof raw?.reply !== 'string' || !Array.isArray(raw.operations) || raw.operations.some(op => !op || typeof op !== 'object')) throw new Error('assistant_format')
   const people = new Set(draft.employees.map(e => e.id))
   const known = raw.operations.filter(op => [op.employeeId, op.otherEmployeeId].every(id => id == null || people.has(id)))
   const dropped = raw.operations.length - known.length

@@ -20869,16 +20869,17 @@ function resolveIntents(intents, draft) {
 __name(resolveIntents, "resolveIntents");
 
 // src/assistant.ts
-var ASSISTANT_MODEL = "gemini-flash-lite-latest";
-var GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+var ASSISTANT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 var nullable2 = /* @__PURE__ */ __name((type) => ({ type: [type, "null"] }), "nullable");
 var objectSchema = /* @__PURE__ */ __name((properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties }), "objectSchema");
-async function ask(apiKey, system, content, schema) {
-  const response = await fetch(GEMINI_URL, {
+async function ask(ai, system, content, schema) {
+  const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${ai.accountId}/ai/v1/chat/completions`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${ai.token}` },
     body: JSON.stringify({
       model: ASSISTANT_MODEL,
+      // The default of 256 cuts answers off. Prompt and reply together must fit in 24,000 tokens.
+      max_tokens: 2e3,
       messages: [{ role: "system", content: system }, { role: "user", content }],
       response_format: { type: "json_schema", json_schema: { name: "reply", strict: true, schema } }
     }),
@@ -21012,14 +21013,15 @@ var figureSchema = objectSchema({
   date: nullable2("string"),
   cashier: nullable2("string")
 });
-async function answerCashQuestion(apiKey, question, days, today) {
+async function answerCashQuestion(ai, question, days, today) {
   const dates = days.map((day) => day.date).sort();
   const reply = await ask(
-    apiKey,
+    ai,
     CASH_SYSTEM,
     JSON.stringify({ today, question, ...cashContext(days) }),
     objectSchema({ language: { type: "string", enum: ["English", "Spanish"] }, answer: { type: "string" }, figures: { type: "array", items: figureSchema } })
   );
+  if (typeof reply?.answer !== "string") throw new Error("assistant_format");
   const figures = pickFigures(days, Array.isArray(reply.figures) ? reply.figures : []);
   return { answer: reply.answer, coveredDates: dates.length ? { from: dates[0], to: dates.at(-1) } : null, ...figures.length ? { figures } : {} };
 }
@@ -21047,7 +21049,7 @@ var operationSchema = objectSchema({
   toShift: nullable2("string"),
   role: nullable2("string")
 });
-async function proposeScheduleChanges(apiKey, draft) {
+async function proposeScheduleChanges(ai, draft) {
   const content = JSON.stringify({
     request: draft.text,
     employees: draft.employees.map(({ id: id2, name }) => ({ id: id2, name })),
@@ -21055,11 +21057,12 @@ async function proposeScheduleChanges(apiKey, draft) {
     positions: [...new Set(draft.slots.map((s) => s.role))]
   });
   const raw = await ask(
-    apiKey,
+    ai,
     SCHEDULE_SYSTEM,
     content,
     objectSchema({ reply: { type: "string" }, operations: { type: "array", items: operationSchema } })
   );
+  if (typeof raw?.reply !== "string" || !Array.isArray(raw.operations) || raw.operations.some((op) => !op || typeof op !== "object")) throw new Error("assistant_format");
   const people = new Set(draft.employees.map((e) => e.id));
   const known = raw.operations.filter((op) => [op.employeeId, op.otherEmployeeId].every((id2) => id2 == null || people.has(id2)));
   const dropped = raw.operations.length - known.length;
@@ -25438,7 +25441,8 @@ var index_default = {
       const denied = await managerAuthError(request, env);
       if (denied) return denied;
       const noStore = { "Cache-Control": "no-store" };
-      if (!env.GEMINI_API_KEY) return json2({ error: "assistant_unconfigured" }, 503, request, env, noStore);
+      if (!env.WORKERS_AI_TOKEN || !env.WORKERS_AI_ACCOUNT_ID) return json2({ error: "assistant_unconfigured" }, 503, request, env, noStore);
+      const ai = { token: env.WORKERS_AI_TOKEN, accountId: env.WORKERS_AI_ACCOUNT_ID };
       let body;
       try {
         body = await readBody(request, ASSISTANT_BODY_CHARS);
@@ -25453,14 +25457,14 @@ var index_default = {
         return json2({ error: "rate_limited" }, 429, request, env, { "Retry-After": "3600" });
       }
       try {
-        if (draft?.success) return json2(await proposeScheduleChanges(env.GEMINI_API_KEY, draft.data), 200, request, env, noStore);
+        if (draft?.success) return json2(await proposeScheduleChanges(ai, draft.data), 200, request, env, noStore);
         const { question, to } = cash;
         const raws = await Promise.all(CASHOUT_STORES.flatMap((store) => cashoutHistoryDates(to).map((date6) => env.SCHEDULES.get(cashoutKey(store, date6)))));
         const days = raws.flatMap((raw) => {
           const doc = raw ? safeParse3(raw) : null;
           return doc?.sheet ? [doc] : [];
         });
-        return json2(await answerCashQuestion(env.GEMINI_API_KEY, question.trim(), days, to), 200, request, env, noStore);
+        return json2(await answerCashQuestion(ai, question.trim(), days, to), 200, request, env, noStore);
       } catch (error62) {
         return json2({ error: assistantErrorCode(error62) }, 502, request, env, noStore);
       }

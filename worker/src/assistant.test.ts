@@ -14,19 +14,20 @@ function mockEnv(apiKey: string | undefined = 'sk-test') {
       async list() { return { keys: [], list_complete: true } },
     },
     SCHEDULE_WRITE_TOKEN: 'manager-token',
-    GEMINI_API_KEY: apiKey,
+    WORKERS_AI_TOKEN: apiKey,
+    WORKERS_AI_ACCOUNT_ID: 'account-1',
   }
 }
 const post = (path: string, body: unknown, token = 'manager-token') => new Request(`https://api.test${path}`, {
   method: 'POST', body: JSON.stringify(body), headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
 })
 
-/** Replaces the Gemini API with a canned reply and records what was sent. */
-async function withGemini<T>(reply: unknown, run: (sent: Record<string, unknown>[]) => Promise<T>, finish = 'stop') {
+/** Replaces the Workers AI API with a canned reply and records what was sent. */
+async function withWorkersAI<T>(reply: unknown, run: (sent: Record<string, unknown>[]) => Promise<T>, finish = 'stop') {
   const sent: Record<string, unknown>[] = []
   const realFetch = globalThis.fetch
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
-    assert.equal(String(url), 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions')
+    assert.equal(String(url), 'https://api.cloudflare.com/client/v4/accounts/account-1/ai/v1/chat/completions')
     assert.equal((init?.headers as Record<string, string>).Authorization, 'Bearer sk-test')
     sent.push(JSON.parse(String(init?.body)))
     return new Response(JSON.stringify({ choices: [{ index: 0, finish_reason: finish, message: { role: 'assistant', content: JSON.stringify(reply) } }] }),
@@ -60,12 +61,12 @@ test('cash questions send computed figures, never raw counts, and report covered
   }
   save('CR3', '2026-11-26', { am: [{ name: 'Lee', counts: counts(300), toast: '205' }], pm: [], zReport: '' })
   save('CR2', '2026-11-20', { am: [{ name: 'Sam', counts: counts(250), toast: '' }], pm: [], zReport: '150' })
-  await withGemini({ answer: 'CR3 was short $5.00 on Nov 26.' }, async sent => {
+  await withWorkersAI({ answer: 'CR3 was short $5.00 on Nov 26.' }, async sent => {
     const response = await handler.fetch(post('/api/assistant/cash', { question: 'How was CR3?', to: '2026-11-27' }), env)
     assert.equal(response.status, 200)
     assert.deepEqual(await response.json(), { answer: 'CR3 was short $5.00 on Nov 26.', coveredDates: { from: '2026-11-20', to: '2026-11-26' } })
     const body = sent[0] as { model: string; response_format: { type: string }; messages: { role: string; content: string }[] }
-    assert.equal(body.model, 'gemini-flash-lite-latest')
+    assert.equal(body.model, '@cf/meta/llama-3.3-70b-instruct-fp8-fast')
     assert.equal(body.response_format.type, 'json_schema')
     assert.deepEqual(body.messages.map(m => m.role), ['system', 'user'])
     const context = JSON.parse(body.messages[1].content)
@@ -86,21 +87,21 @@ test('schedule proposals drop steps with unknown ids and blocked replies become 
     { type: 'callout', employeeId: 'e1', date: '2026-11-27', slotId: null, fromSlotId: null },
     { type: 'place', employeeId: 'ghost', slotId: 's1', fromSlotId: null, date: null },
   ] }
-  await withGemini(reply, async () => {
+  await withWorkersAI(reply, async () => {
     const response = await handler.fetch(post('/api/assistant/schedule', draft), env)
     assert.equal(response.status, 200)
     const body = await response.json() as { reply: string; operations: unknown[] }
     assert.deepEqual(body.operations, [{ type: 'callout', employeeId: 'e1', date: '2026-11-27' }])
     assert.match(body.reply, /1 step\(s\)/)
   })
-  await withGemini({}, async () => {
+  await withWorkersAI({}, async () => {
     assert.equal((await handler.fetch(post('/api/assistant/schedule', draft), env)).status, 502)
   }, 'content_filter')
 })
 
 test('assistant calls have their own hourly budget', async () => {
   const env = mockEnv()
-  await withGemini({ answer: 'ok' }, async () => {
+  await withWorkersAI({ answer: 'ok' }, async () => {
     for (let i = 0; i < 30; i++) assert.equal((await handler.fetch(post('/api/assistant/cash', { question: 'q', to: '2026-11-27' }), env)).status, 200)
     assert.equal((await handler.fetch(post('/api/assistant/cash', { question: 'q', to: '2026-11-27' }), env)).status, 429)
   })
@@ -119,7 +120,7 @@ const ask = (env: ReturnType<typeof mockEnv>) => handler.fetch(post('/api/assist
 test('cash totals count only compared days, one date once, and keep missing comparisons blank', async () => {
   const env = mockEnv()
   saveCashDays(env)
-  await withGemini({ answer: 'ok', figures: [] }, async sent => {
+  await withWorkersAI({ answer: 'ok', figures: [] }, async sent => {
     assert.equal((await ask(env)).status, 200)
     const { totals } = JSON.parse((sent[0] as { messages: { content: string }[] }).messages[1].content)
     assert.deepEqual(totals.byStore.CR3, { daysSaved: 2, daysCompared: 1, over: 0, short: 1, even: 0, totalZDifference: '-$5.00' })
@@ -140,7 +141,7 @@ test('cash figures come from the saved sheets for the records the model picks', 
     pick('drawer', null, '2026-11-26', 'Lee'), pick('storeTotal', 'CR3', null, null), pick('cashierTotal', null, null, 'Sam'),
     pick('z', 'CR9', null, null), pick('drawer', null, null, 'Nobody'), pick('invented', null, null, null),
   ] }
-  await withGemini(reply, async () => {
+  await withWorkersAI(reply, async () => {
     const { figures } = await (await ask(env)).json() as { figures: unknown[] }
     const byDate = (a: unknown, b: unknown) => JSON.stringify(a).localeCompare(JSON.stringify(b))
     assert.deepEqual([...figures].sort(byDate), [
@@ -153,7 +154,7 @@ test('cash figures come from the saved sheets for the records the model picks', 
   })
 })
 
-test('quota, busy and other Gemini failures are reported separately', async () => {
+test('quota, busy and other AI failures are reported separately', async () => {
   const env = mockEnv()
   const realFetch = globalThis.fetch
   const failWith = async (respond: () => Response) => {
@@ -176,7 +177,7 @@ test('the model reads the request without seeing who works which spot', async ()
   ] }
   const twoSpots = { ...draft, slots: [...draft.slots, { ...draft.slots[0], id: 's2', period: 'PM', start: 960, end: 1320 }],
     assignments: [...draft.assignments, { slotId: 's2', employeeId: 'e2' }] }
-  await withGemini(reply, async sent => {
+  await withWorkersAI(reply, async sent => {
     const body = await (await handler.fetch(post('/api/assistant/schedule', twoSpots), env)).json() as { operations: unknown[]; question?: unknown }
     assert.deepEqual(body.operations, [{ type: 'swap', slotId: 's1', otherSlotId: 's2' }])
     assert.equal(body.question, undefined)
@@ -191,7 +192,7 @@ test('the model reads the request without seeing who works which spot', async ()
 test('a request that does not match the draft returns a question and no steps', async () => {
   const env = mockEnv()
   const reply = { reply: 'Done.', operations: [{ type: 'remove', employeeId: 'e2', date: '2026-11-27', shift: 'AM' }] }
-  await withGemini(reply, async () => {
+  await withWorkersAI(reply, async () => {
     const body = await (await handler.fetch(post('/api/assistant/schedule', draft), env)).json() as { operations: unknown[]; question: unknown }
     assert.deepEqual([body.operations, body.question], [[], { code: 'notWorking', employeeId: 'e2', date: '2026-11-27', shift: 'AM' }])
   })
@@ -200,11 +201,38 @@ test('a request that does not match the draft returns a question and no steps', 
 test('saved days are sent without years, and picks in that form find the full saved date', async () => {
   const env = mockEnv()
   saveCashDays(env)
-  await withGemini({ language: 'English', answer: 'ok', figures: [{ kind: 'z', store: null, date: 'Nov 25', cashier: null }] }, async sent => {
+  await withWorkersAI({ language: 'English', answer: 'ok', figures: [{ kind: 'z', store: null, date: 'Nov 25', cashier: null }] }, async sent => {
     const { figures } = await (await ask(env)).json() as { figures: unknown[] }
     assert.deepEqual(figures, [{ kind: 'z', store: 'CR2', date: '2026-11-25', turnIn: 15000, expected: null, difference: null }])
     const context = JSON.parse((sent[0] as { messages: { content: string }[] }).messages[1].content)
     assert.deepEqual(context.days.map((d: { date: string }) => d.date).sort(), ['Nov 20', 'Nov 25', 'Nov 26'])
     assert.equal(context.today, '2026-11-27', 'today keeps its year, so another year can be told apart')
+  })
+})
+
+test('the assistant stays off unless both Cloudflare values are set', async () => {
+  for (const missing of [{ WORKERS_AI_TOKEN: '' }, { WORKERS_AI_ACCOUNT_ID: '' }]) {
+    const env = { ...mockEnv(), ...missing }
+    assert.equal((await handler.fetch(post('/api/assistant/schedule', draft), env)).status, 503)
+    assert.equal((await handler.fetch(post('/api/assistant/cash', { question: 'hi', to: '2026-11-27' }), env)).status, 503)
+  }
+})
+
+test("replies may be longer than Cloudflare's 256-token default, which would cut answers off", async () => {
+  await withWorkersAI({ answer: 'ok' }, async sent => {
+    assert.equal((await ask(mockEnv())).status, 200)
+    assert((sent[0].max_tokens as number) >= 1000)
+  })
+})
+
+test('a reply in the wrong format is an error, because Cloudflare does not guarantee the schema', async () => {
+  const schedule = () => handler.fetch(post('/api/assistant/schedule', draft), mockEnv())
+  const cases: [unknown, () => Promise<Response>][] = [
+    [{ operations: [] }, schedule], [{ reply: 'ok' }, schedule], [{ reply: 'ok', operations: 'none' }, schedule], [{ reply: 'ok', operations: [null] }, schedule],
+    [{ figures: [] }, () => ask(mockEnv())], [{ answer: 5, figures: [] }, () => ask(mockEnv())], [null, () => ask(mockEnv())],
+  ]
+  for (const [reply, send] of cases) await withWorkersAI(reply, async () => {
+    const response = await send()
+    assert.deepEqual([response.status, await response.json()], [502, { error: 'assistant_failed' }], JSON.stringify(reply))
   })
 })

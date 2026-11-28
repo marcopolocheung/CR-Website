@@ -49,8 +49,9 @@ interface Env {
   /** Sales codes: each opens Toast sales for one store (the same value in both opens both). Once either is set, the manager code no longer opens sales. */
   SALES_CODE_CR3?: string
   SALES_CODE_CR2?: string
-  /** Optional Gemini API key for the manager assistant; unset leaves the assistant routes answering 503. */
-  GEMINI_API_KEY?: string
+  /** Optional Workers AI login for the manager assistant; unless both are set, the assistant routes answer 503. */
+  WORKERS_AI_TOKEN?: string
+  WORKERS_AI_ACCOUNT_ID?: string
 }
 
 export type StoredWeek = {
@@ -1431,7 +1432,8 @@ export default {
       const denied = await managerAuthError(request, env)
       if (denied) return denied
       const noStore = { 'Cache-Control': 'no-store' }
-      if (!env.GEMINI_API_KEY) return json({ error: 'assistant_unconfigured' }, 503, request, env, noStore)
+      if (!env.WORKERS_AI_TOKEN || !env.WORKERS_AI_ACCOUNT_ID) return json({ error: 'assistant_unconfigured' }, 503, request, env, noStore)
+      const ai = { token: env.WORKERS_AI_TOKEN, accountId: env.WORKERS_AI_ACCOUNT_ID }
       let body: unknown
       try {
         body = await readBody(request, ASSISTANT_BODY_CHARS)
@@ -1447,11 +1449,11 @@ export default {
         return json({ error: 'rate_limited' }, 429, request, env, { 'Retry-After': '3600' })
       }
       try {
-        if (draft?.success) return json(await proposeScheduleChanges(env.GEMINI_API_KEY, draft.data), 200, request, env, noStore)
+        if (draft?.success) return json(await proposeScheduleChanges(ai, draft.data), 200, request, env, noStore)
         const { question, to } = cash as { question: string; to: string }
         const raws = await Promise.all(CASHOUT_STORES.flatMap(store => cashoutHistoryDates(to).map(date => env.SCHEDULES.get(cashoutKey(store, date)))))
         const days = raws.flatMap(raw => { const doc = raw ? safeParse(raw) as CashoutDay | null : null; return doc?.sheet ? [doc] : [] })
-        return json(await answerCashQuestion(env.GEMINI_API_KEY, question.trim(), days, to), 200, request, env, noStore)
+        return json(await answerCashQuestion(ai, question.trim(), days, to), 200, request, env, noStore)
       } catch (error) {
         return json({ error: assistantErrorCode(error) }, 502, request, env, noStore)
       }

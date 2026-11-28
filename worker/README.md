@@ -295,24 +295,25 @@ Activation for dashboard deploys: Worker → Settings → Triggers → Cron Trig
 Add → `0 * * * *` (hourly). `wrangler.toml` declares the same schedule for
 wrangler deploys.
 
-## Manager assistant (Gemini)
+## Manager assistant (Cloudflare Workers AI)
 
-Optional. Set the Worker secret `GEMINI_API_KEY` (a Google AI Studio API key) to turn on:
+Optional. Set the Worker secrets `WORKERS_AI_TOKEN` (an API token with only Workers AI Read and Edit, never Workers Scripts) and `WORKERS_AI_ACCOUNT_ID` to turn on:
 
 - `POST /api/assistant/cash` `{ question, to }`: answers questions about the last 30 days of saved cash-out sheets for both stores. Read-only.
-- `POST /api/assistant/schedule` `{ text, weekStart, employees, slots, assignments }`: turns a sentence like "Maria called out Friday" into proposed steps (`callout`, `remove`, `place`, `swap`). Gemini only reads the request (what to do, who, which day and any shift named); the Worker finds the spots in the submitted draft. If a request doesn't match exactly one spot, the reply has a `question` and no steps. The scheduler applies them to the draft only after the manager chooses **Apply to draft**, through the normal adjustment and Undo.
+- `POST /api/assistant/schedule` `{ text, weekStart, employees, slots, assignments }`: turns a sentence like "Maria called out Friday" into proposed steps (`callout`, `remove`, `place`, `swap`). The model only reads the request (what to do, who, which day and any shift named); the Worker finds the spots in the submitted draft. If a request doesn't match exactly one spot, the reply has a `question` and no steps. The scheduler applies them to the draft only after the manager chooses **Apply to draft**, through the normal adjustment and Undo.
 
-Both need the manager code and have their own limit of 30 calls per hour per IP (`429`). Without the secret they answer `503 assistant_unconfigured`, and the panels say the assistant isn't set up. Cash calls send the question, cashier names and cash figures to Google's Gemini API. Schedule calls send the request, staff names and ids, the week's dates and the position names, but not who works which shift. Both use model `gemini-flash-lite-latest` through Gemini's OpenAI-compatible endpoint. The owner chose a free-tier key. Google's terms let it use free-tier API content to improve its products; a key from a project with billing turned on avoids that. Neither route writes records.
+Both need the manager code and have their own limit of 30 calls per hour per IP (`429`). Unless both secrets are set they answer `503 assistant_unconfigured`, and the panels say the assistant isn't set up. Cash calls send the question, cashier names and cash figures to Cloudflare Workers AI. Schedule calls send the request, staff names and ids, the week's dates and the position names, but not who works which shift. Both use model `@cf/meta/llama-3.3-70b-instruct-fp8-fast` through the Workers AI OpenAI-compatible endpoint. Cloudflare says it doesn't use this content to train models. Workers AI doesn't guarantee the JSON schema, so the Worker checks each reply's format before using it. Neither route writes records.
 
-Cash answers include `figures` when the model picks saved records. The model only chooses which records; the Worker reads every amount from the saved sheets. A null `difference` means that comparison is unavailable, not zero. When Gemini fails, both routes answer `502` with `assistant_quota` (Gemini's limit reached), `assistant_busy` (busy or timed out) or `assistant_failed`.
+Cash answers include `figures` when the model picks saved records. The model only chooses which records; the Worker reads every amount from the saved sheets. A null `difference` means that comparison is unavailable, not zero. When Workers AI fails, both routes answer `502` with `assistant_quota` (Workers AI answered `429`), `assistant_busy` (busy or timed out) or `assistant_failed`.
 
 ```sh
-wrangler secret put GEMINI_API_KEY --config worker/wrangler.toml
+wrangler secret put WORKERS_AI_TOKEN --config worker/wrangler.toml
+wrangler secret put WORKERS_AI_ACCOUNT_ID --config worker/wrangler.toml
 ```
 
-Use one key. Don't rotate free-tier keys when one reaches its limit: Google's API terms don't allow getting around usage limits. If one key isn't enough, turn on billing for its project.
+The free Workers plan includes 10,000 neurons a day for the whole account, reset at 00:00 UTC, and calls fail after that. On the paid plan, extra use is billed. If the token has an expiry date, the assistant stops working on that date. Don't name the token `CLOUDFLARE_API_TOKEN`: Wrangler would use it for its own commands.
 
-For local testing, put `GEMINI_API_KEY=...` in the repository-root `.env` or in `worker/.dev.vars`, which wins if both set it. `npm run worker:dev:local` loads both files; plain `wrangler dev` does not read the root `.env`. The manager code, `SCHEDULE_WRITE_TOKEN`, must also be set in one of them.
+For local testing, put `WORKERS_AI_TOKEN=...` and `WORKERS_AI_ACCOUNT_ID=...` in the repository-root `.env` or in `worker/.dev.vars`, which wins if both set them. Local calls use the same daily allowance. `npm run worker:dev:local` loads both files; plain `wrangler dev` does not read the root `.env`. The manager code, `SCHEDULE_WRITE_TOKEN`, must also be set in one of them.
 
 ## Deploy option A: dashboard paste (what you already did)
 
