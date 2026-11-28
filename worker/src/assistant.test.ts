@@ -65,7 +65,7 @@ test('cash questions send computed figures, never raw counts, and report covered
     assert.equal(response.status, 200)
     assert.deepEqual(await response.json(), { answer: 'CR3 was short $5.00 on Nov 26.', coveredDates: { from: '2026-11-20', to: '2026-11-26' } })
     const body = sent[0] as { model: string; response_format: { type: string }; messages: { role: string; content: string }[] }
-    assert.equal(body.model, 'gemini-flash-latest')
+    assert.equal(body.model, 'gemini-flash-lite-latest')
     assert.equal(body.response_format.type, 'json_schema')
     assert.deepEqual(body.messages.map(m => m.role), ['system', 'user'])
     const context = JSON.parse(body.messages[1].content)
@@ -103,5 +103,108 @@ test('assistant calls have their own hourly budget', async () => {
   await withGemini({ answer: 'ok' }, async () => {
     for (let i = 0; i < 30; i++) assert.equal((await handler.fetch(post('/api/assistant/cash', { question: 'q', to: '2026-11-27' }), env)).status, 200)
     assert.equal((await handler.fetch(post('/api/assistant/cash', { question: 'q', to: '2026-11-27' }), env)).status, 429)
+  })
+})
+
+/** CR3: Nov 20 has a Z report and Lee on both shifts; Nov 26 has no Z report. CR2: Sam's Toast figure is blank. */
+function saveCashDays(env: ReturnType<typeof mockEnv>) {
+  const save = (store: string, date: string, sheet: unknown) => env.data.set(`cashout:${store}:${date}`,
+    JSON.stringify({ v: 1, store, date, ...validateCashoutBody({ sheet })!, updatedAt: `${date}T23:00:00.000Z` }))
+  save('CR3', '2026-11-20', { am: [{ name: 'Lee', counts: counts(300), toast: '205' }], pm: [{ name: 'Lee', counts: counts(400), toast: '300' }], zReport: '505' })
+  save('CR3', '2026-11-26', { am: [{ name: 'Lee', counts: counts(250), toast: '152' }], pm: [], zReport: '' })
+  save('CR2', '2026-11-25', { am: [{ name: 'Sam', counts: counts(250), toast: '' }], pm: [], zReport: '' })
+}
+const ask = (env: ReturnType<typeof mockEnv>) => handler.fetch(post('/api/assistant/cash', { question: 'How short?', to: '2026-11-27' }), env)
+
+test('cash totals count only compared days, one date once, and keep missing comparisons blank', async () => {
+  const env = mockEnv()
+  saveCashDays(env)
+  await withGemini({ answer: 'ok', figures: [] }, async sent => {
+    assert.equal((await ask(env)).status, 200)
+    const { totals } = JSON.parse((sent[0] as { messages: { content: string }[] }).messages[1].content)
+    assert.deepEqual(totals.byStore.CR3, { daysSaved: 2, daysCompared: 1, over: 0, short: 1, even: 0, totalZDifference: '-$5.00' })
+    assert.deepEqual(totals.byStore.CR2, { daysSaved: 1, daysCompared: 0, over: 0, short: 0, even: 0, totalZDifference: null })
+    // Three drawers over two dates: AM and PM on Nov 20 are one day.
+    assert.deepEqual(totals.byCashier.Lee, { days: 2, over: 0, short: 2, even: 1, totalDifference: '-$7.00' })
+    assert.deepEqual(totals.byCashier.Sam, { days: 0, over: 0, short: 0, even: 0, totalDifference: null })
+    assert.deepEqual(totals.drawersByCashier, { Sam: { counted: 1, compared: 0 }, Lee: { counted: 3, compared: 3 } })
+  })
+})
+
+test('cash figures come from the saved sheets for the records the model picks', async () => {
+  const env = mockEnv()
+  saveCashDays(env)
+  const pick = (kind: string, store: string | null, date: string | null, cashier: string | null) => ({ kind, store, date, cashier })
+  const reply = { answer: 'CR3 was short $999.', figures: [
+    pick('z', 'CR3', null, null), pick('z', 'CR3', '2026-11-20', null), // the second repeats a row already picked
+    pick('drawer', null, '2026-11-26', 'Lee'), pick('storeTotal', 'CR3', null, null), pick('cashierTotal', null, null, 'Sam'),
+    pick('z', 'CR9', null, null), pick('drawer', null, null, 'Nobody'), pick('invented', null, null, null),
+  ] }
+  await withGemini(reply, async () => {
+    const { figures } = await (await ask(env)).json() as { figures: unknown[] }
+    const byDate = (a: unknown, b: unknown) => JSON.stringify(a).localeCompare(JSON.stringify(b))
+    assert.deepEqual([...figures].sort(byDate), [
+      { kind: 'z', store: 'CR3', date: '2026-11-20', turnIn: 50000, expected: 50500, difference: -500 },
+      { kind: 'z', store: 'CR3', date: '2026-11-26', turnIn: 15000, expected: null, difference: null },
+      { kind: 'drawer', store: 'CR3', date: '2026-11-26', shift: 'AM', cashier: 'Lee', turnIn: 15000, expected: 15200, difference: -200 },
+      { kind: 'storeTotal', store: 'CR3', saved: 2, compared: 1, difference: -500 },
+      { kind: 'cashierTotal', cashier: 'Sam', saved: 1, compared: 0, difference: null },
+    ].sort(byDate))
+  })
+})
+
+test('quota, busy and other Gemini failures are reported separately', async () => {
+  const env = mockEnv()
+  const realFetch = globalThis.fetch
+  const failWith = async (respond: () => Response) => {
+    globalThis.fetch = (async () => respond()) as typeof fetch
+    const response = await ask(env)
+    return [response.status, (await response.json() as { error: string }).error]
+  }
+  try {
+    assert.deepEqual(await failWith(() => new Response('{}', { status: 429 })), [502, 'assistant_quota'])
+    assert.deepEqual(await failWith(() => new Response('{}', { status: 503 })), [502, 'assistant_busy'])
+    assert.deepEqual(await failWith(() => { throw new DOMException('timed out', 'TimeoutError') }), [502, 'assistant_busy'])
+    assert.deepEqual(await failWith(() => new Response('{}', { status: 400 })), [502, 'assistant_failed'])
+  } finally { globalThis.fetch = realFetch }
+})
+
+test('the model reads the request without seeing who works which spot', async () => {
+  const env = mockEnv()
+  const reply = { reply: 'Swap Ana and Kevin.', operations: [
+    { type: 'swap', employeeId: 'e1', date: '2026-11-27', shift: null, otherEmployeeId: 'e2', toDate: null, toShift: null, role: null },
+  ] }
+  const twoSpots = { ...draft, slots: [...draft.slots, { ...draft.slots[0], id: 's2', period: 'PM', start: 960, end: 1320 }],
+    assignments: [...draft.assignments, { slotId: 's2', employeeId: 'e2' }] }
+  await withGemini(reply, async sent => {
+    const body = await (await handler.fetch(post('/api/assistant/schedule', twoSpots), env)).json() as { operations: unknown[]; question?: unknown }
+    assert.deepEqual(body.operations, [{ type: 'swap', slotId: 's1', otherSlotId: 's2' }])
+    assert.equal(body.question, undefined)
+    const context = JSON.parse((sent[0] as { messages: { content: string }[] }).messages[1].content)
+    assert.deepEqual(context, {
+      request: draft.text, employees: [{ id: 'e1', name: 'Ana' }, { id: 'e2', name: 'Kevin' }],
+      dates: [{ day: 'Friday', date: '2026-11-27' }], positions: ['server'],
+    })
+  })
+})
+
+test('a request that does not match the draft returns a question and no steps', async () => {
+  const env = mockEnv()
+  const reply = { reply: 'Done.', operations: [{ type: 'remove', employeeId: 'e2', date: '2026-11-27', shift: 'AM' }] }
+  await withGemini(reply, async () => {
+    const body = await (await handler.fetch(post('/api/assistant/schedule', draft), env)).json() as { operations: unknown[]; question: unknown }
+    assert.deepEqual([body.operations, body.question], [[], { code: 'notWorking', employeeId: 'e2', date: '2026-11-27', shift: 'AM' }])
+  })
+})
+
+test('saved days are sent without years, and picks in that form find the full saved date', async () => {
+  const env = mockEnv()
+  saveCashDays(env)
+  await withGemini({ language: 'English', answer: 'ok', figures: [{ kind: 'z', store: null, date: 'Nov 25', cashier: null }] }, async sent => {
+    const { figures } = await (await ask(env)).json() as { figures: unknown[] }
+    assert.deepEqual(figures, [{ kind: 'z', store: 'CR2', date: '2026-11-25', turnIn: 15000, expected: null, difference: null }])
+    const context = JSON.parse((sent[0] as { messages: { content: string }[] }).messages[1].content)
+    assert.deepEqual(context.days.map((d: { date: string }) => d.date).sort(), ['Nov 20', 'Nov 25', 'Nov 26'])
+    assert.equal(context.today, '2026-11-27', 'today keeps its year, so another year can be told apart')
   })
 })

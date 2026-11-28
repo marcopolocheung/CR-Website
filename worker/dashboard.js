@@ -402,170 +402,6 @@ function cashierTotals(c) {
 }
 __name(cashierTotals, "cashierTotals");
 
-// ../src/lib/scheduler/time.ts
-function minutes(hour, minute = 0) {
-  return hour * 60 + minute;
-}
-__name(minutes, "minutes");
-function formatTime(totalMinutes) {
-  const hour24 = Math.floor(totalMinutes / 60);
-  const minute = totalMinutes % 60;
-  const period = hour24 >= 12 ? "PM" : "AM";
-  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
-  return `${String(hour12).padStart(2, "0")}:${String(minute).padStart(2, "0")} ${period}`;
-}
-__name(formatTime, "formatTime");
-
-// src/assistant.ts
-var ASSISTANT_MODEL = "gemini-flash-latest";
-var GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
-var nullable = /* @__PURE__ */ __name((type) => ({ type: [type, "null"] }), "nullable");
-var objectSchema = /* @__PURE__ */ __name((properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties }), "objectSchema");
-async function ask(apiKey, system, content, schema) {
-  const response = await fetch(GEMINI_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({
-      model: ASSISTANT_MODEL,
-      messages: [{ role: "system", content: system }, { role: "user", content }],
-      response_format: { type: "json_schema", json_schema: { name: "reply", strict: true, schema } }
-    }),
-    signal: AbortSignal.timeout(6e4)
-  });
-  if (!response.ok) throw new Error(`assistant_http_${response.status}`);
-  const choice = (await response.json()).choices?.[0];
-  if (choice?.finish_reason !== "stop" || typeof choice.message?.content !== "string") throw new Error(`assistant_stop_${choice?.finish_reason}`);
-  return JSON.parse(choice.message.content);
-}
-__name(ask, "ask");
-var money = /* @__PURE__ */ __name((cents3) => cents3 === null ? null : formatCents(cents3), "money");
-var typed = /* @__PURE__ */ __name((text4) => text4?.trim() ? toCents(text4) : null, "typed");
-var tally = /* @__PURE__ */ __name(() => ({ days: 0, difference: 0, over: 0, short: 0, even: 0 }), "tally");
-function count(t, cents3) {
-  t.days++;
-  if (cents3 === null) return;
-  t.difference += cents3;
-  if (cents3 > 0) t.over++;
-  else if (cents3 < 0) t.short++;
-  else t.even++;
-}
-__name(count, "count");
-var showTally = /* @__PURE__ */ __name(({ difference, ...rest }) => ({ ...rest, totalDifference: formatCents(difference) }), "showTally");
-function cashContext(days) {
-  const stores = /* @__PURE__ */ new Map();
-  const cashiers = /* @__PURE__ */ new Map();
-  const rows = days.map((day) => {
-    const shift = /* @__PURE__ */ __name((list) => list.map((c) => {
-      const { turnIn, overShort } = cashierTotals(c);
-      const name = c.name.trim() || "(no name)";
-      if (!cashiers.has(name)) cashiers.set(name, tally());
-      count(cashiers.get(name), overShort);
-      return { cashier: name, turnIn: money(turnIn), toastCash: money(typed(c.toast)), difference: money(overShort) };
-    }), "shift");
-    if (!stores.has(day.store)) stores.set(day.store, tally());
-    count(stores.get(day.store), day.totals.zOverShort);
-    return {
-      store: day.store,
-      date: day.date,
-      am: shift(day.sheet.am),
-      pm: shift(day.sheet.pm),
-      extraMoney: money(typed(day.sheet.extraMoney)),
-      dayTurnIn: money(day.totals.deposit),
-      zReportExpected: money(typed(day.sheet.zReport)),
-      zDifference: money(day.totals.zOverShort)
-    };
-  });
-  return {
-    days: rows,
-    totals: {
-      // Store tallies count the Z difference per day; cashier tallies count each drawer against its Toast cash.
-      byStore: Object.fromEntries([...stores].map(([store, t]) => [store, showTally(t)])),
-      byCashier: Object.fromEntries([...cashiers].map(([name, t]) => [name, showTally(t)]))
-    }
-  };
-}
-__name(cashContext, "cashContext");
-var CASH_SYSTEM = `You answer a restaurant manager's questions about their saved cash-out sheets for stores CR2 and CR3.
-The sheet is a bookkeeping notebook. Each cashier drawer always keeps $100; turn-in is the drawer count minus $100.
-A cashier's difference is turn-in minus the Toast cash payments entered for them. A day's Z difference is the day turn-in (AM + PM + extra money) minus the Z report expected cash. Positive means over, negative means short.
-A null figure means it was left blank, so that comparison is unavailable. It is not zero.
-The data only covers the dates provided (about the last 30 days); older sheets are not kept. If the question needs dates you don't have, say so.
-Use the pre-computed totals rather than adding numbers yourself where they answer the question.
-Report figures and dates only. Do not judge whether an amount is acceptable, accuse anyone, or invent rules or thresholds.
-Answer in the language of the question (English or Spanish), in a few short sentences or a short list, and say which dates your answer covers.`;
-async function answerCashQuestion(apiKey, question, days, today) {
-  const dates = days.map((day) => day.date).sort();
-  const { answer } = await ask(
-    apiKey,
-    CASH_SYSTEM,
-    JSON.stringify({ today, question, ...cashContext(days) }),
-    objectSchema({ answer: { type: "string" } })
-  );
-  return { answer, coveredDates: dates.length ? { from: dates[0], to: dates.at(-1) } : null };
-}
-__name(answerCashQuestion, "answerCashQuestion");
-var SCHEDULE_SYSTEM = `You turn a restaurant manager's plain-language request into proposed edits to this week's schedule draft. The draft is JSON in the user message.
-Operations:
-- callout: the employee can't work that date at all (sick, called out, day off). Needs employeeId and date. The app takes them off every spot that date and refills the spots.
-- remove: take whoever is in slotId out of that one spot. The app refills it with someone else.
-- place: put employeeId into slotId. To move someone, set fromSlotId to the spot they leave. To swap two people, use two place operations, each with fromSlotId.
-Use only ids that appear in the data. Set fields an operation doesn't use to null.
-The app checks qualifications, availability and staffing rules and fills gaps itself, so only use place when the manager says who should work.
-If the request is ambiguous (two people match a name, unclear day or shift) or needs something these operations can't do (staff rules, hours, roles, time-off records, publishing), return no operations and say briefly what you need or can't do.
-reply: one or two short sentences, in the manager's language (English or Spanish), saying what you proposed or asking your question.`;
-var operationSchema = objectSchema({
-  type: { type: "string", enum: ["callout", "remove", "place"] },
-  employeeId: nullable("string"),
-  slotId: nullable("string"),
-  fromSlotId: nullable("string"),
-  date: nullable("string")
-});
-function keepKnownOps(raw, draft) {
-  const people = new Set(draft.employees.map((e) => e.id));
-  const spots = new Set(draft.slots.map((s) => s.id));
-  const dates = new Set(draft.slots.map((s) => s.date));
-  const filled = new Set(draft.assignments.map((a) => a.slotId));
-  return raw.flatMap((op) => {
-    if (op.type === "callout" && op.employeeId && people.has(op.employeeId) && op.date && dates.has(op.date))
-      return [{ type: "callout", employeeId: op.employeeId, date: op.date }];
-    if (op.type === "remove" && op.slotId && filled.has(op.slotId)) return [{ type: "remove", slotId: op.slotId }];
-    if (op.type === "place" && op.slotId && spots.has(op.slotId) && op.employeeId && people.has(op.employeeId) && (!op.fromSlotId || spots.has(op.fromSlotId)))
-      return [{ type: "place", slotId: op.slotId, employeeId: op.employeeId, ...op.fromSlotId ? { fromSlotId: op.fromSlotId } : {} }];
-    return [];
-  });
-}
-__name(keepKnownOps, "keepKnownOps");
-async function proposeScheduleChanges(apiKey, draft) {
-  const assigned = new Map(draft.assignments.map((a) => [a.slotId, a]));
-  const content = JSON.stringify({
-    request: draft.text,
-    weekStartsSunday: draft.weekStart,
-    employees: draft.employees,
-    spots: draft.slots.map((s) => ({
-      id: s.id,
-      date: s.date,
-      day: s.day,
-      shift: s.period,
-      role: s.role,
-      label: s.label,
-      time: `${formatTime(s.start)}\u2013${formatTime(s.end)}`,
-      required: s.required,
-      employeeId: assigned.get(s.id)?.employeeId ?? null,
-      kept: !!assigned.get(s.id)?.locked
-    }))
-  });
-  const raw = await ask(
-    apiKey,
-    SCHEDULE_SYSTEM,
-    content,
-    objectSchema({ reply: { type: "string" }, operations: { type: "array", items: operationSchema } })
-  );
-  const operations = keepKnownOps(raw.operations, draft);
-  const dropped = raw.operations.length - operations.length;
-  return { reply: dropped ? `${raw.reply} (${dropped} step(s) referred to unknown people or spots and were left out.)` : raw.reply, operations };
-}
-__name(proposeScheduleChanges, "proposeScheduleChanges");
-
 // ../node_modules/zod/v4/classic/external.js
 var external_exports = {};
 __export(external_exports, {
@@ -757,7 +593,7 @@ __export(external_exports, {
   nonpositive: () => _nonpositive,
   normalize: () => _normalize,
   null: () => _null3,
-  nullable: () => nullable2,
+  nullable: () => nullable,
   nullish: () => nullish2,
   number: () => number2,
   object: () => object2,
@@ -1852,14 +1688,14 @@ function codePointLength(str) {
   const units = str.length;
   if (!highSurrogate.test(str))
     return units;
-  let count2 = units;
+  let count = units;
   for (let i = 0; i < units - 1; i++) {
     if ((str.charCodeAt(i) & 64512) === 55296 && (str.charCodeAt(i + 1) & 64512) === 56320) {
-      count2--;
+      count--;
       i++;
     }
   }
-  return count2;
+  return count;
 }
 __name(codePointLength, "codePointLength");
 function getLengthableOrigin(input2) {
@@ -6362,8 +6198,8 @@ function az_default() {
 __name(az_default, "default");
 
 // ../node_modules/zod/v4/locales/be.js
-function getBelarusianPlural(count2, one, few, many) {
-  const absCount = Math.abs(count2);
+function getBelarusianPlural(count, one, few, many) {
+  const absCount = Math.abs(count);
   const lastDigit = absCount % 10;
   const lastTwoDigits = absCount % 100;
   if (lastTwoDigits >= 11 && lastTwoDigits <= 19) {
@@ -9053,8 +8889,8 @@ function hu_default() {
 __name(hu_default, "default");
 
 // ../node_modules/zod/v4/locales/hy.js
-function getArmenianPlural(count2, one, many) {
-  return Math.abs(count2) === 1 ? one : many;
+function getArmenianPlural(count, one, many) {
+  return Math.abs(count) === 1 ? one : many;
 }
 __name(getArmenianPlural, "getArmenianPlural");
 function withDefiniteArticle(word) {
@@ -11842,8 +11678,8 @@ function ro_default() {
 __name(ro_default, "default");
 
 // ../node_modules/zod/v4/locales/ru.js
-function getRussianPlural(count2, one, few, many) {
-  const absCount = Math.abs(count2);
+function getRussianPlural(count, one, few, many) {
+  const absCount = Math.abs(count);
   const lastDigit = absCount % 10;
   const lastTwoDigits = absCount % 100;
   if (lastTwoDigits >= 11 && lastTwoDigits <= 19) {
@@ -18207,7 +18043,7 @@ __export(schemas_exports2, {
   never: () => never,
   nonoptional: () => nonoptional,
   null: () => _null3,
-  nullable: () => nullable2,
+  nullable: () => nullable,
   nullish: () => nullish2,
   number: () => number2,
   object: () => object2,
@@ -18399,10 +18235,10 @@ var ZodType = /* @__PURE__ */ $constructor("ZodType", (inst, def) => {
     return exactOptional(this);
   },
   nullable() {
-    return nullable2(this);
+    return nullable(this);
   },
   nullish() {
-    return optional(nullable2(this));
+    return optional(nullable(this));
   },
   nonoptional(params) {
     return nonoptional(this, params);
@@ -19621,15 +19457,15 @@ var ZodNullable = /* @__PURE__ */ $constructor("ZodNullable", (inst, def) => {
   inst._zod.processJSONSchema = (ctx, json3, params) => nullableProcessor(inst, ctx, json3, params);
   inst.unwrap = () => inst._zod.def.innerType;
 });
-function nullable2(innerType) {
+function nullable(innerType) {
   return new ZodNullable({
     type: "nullable",
     innerType
   });
 }
-__name(nullable2, "nullable");
+__name(nullable, "nullable");
 function nullish2(innerType) {
-  return optional(nullable2(innerType));
+  return optional(nullable(innerType));
 }
 __name(nullish2, "nullish");
 var ZodDefault = /* @__PURE__ */ $constructor("ZodDefault", (inst, def) => {
@@ -20944,6 +20780,12 @@ function date4(params) {
 }
 __name(date4, "date");
 
+// ../src/lib/scheduler/time.ts
+function minutes(hour, minute = 0) {
+  return hour * 60 + minute;
+}
+__name(minutes, "minutes");
+
 // ../src/lib/scheduler/assistant.ts
 var id = external_exports.string().min(1).max(128);
 var date5 = external_exports.string().refine((value) => businessDate(value) !== null);
@@ -20964,6 +20806,269 @@ var scheduleAssistantRequestSchema = external_exports.object({
   })).max(200),
   assignments: external_exports.array(external_exports.object({ slotId: id, employeeId: id, locked: external_exports.boolean().optional() })).max(200)
 });
+var NeedsAnswer = class extends Error {
+  constructor(question) {
+    super(question.code);
+    this.question = question;
+  }
+  static {
+    __name(this, "NeedsAnswer");
+  }
+};
+function resolveIntents(intents, draft) {
+  const holder = new Map(draft.assignments.map((a) => [a.slotId, a.employeeId]));
+  const taken = /* @__PURE__ */ new Set();
+  const ask2 = /* @__PURE__ */ __name((question) => {
+    throw new NeedsAnswer(question);
+  }, "ask");
+  const day = /* @__PURE__ */ __name((value) => value && draft.slots.some((s) => s.date === value) ? value : ask2({ code: "needDay" }), "day");
+  const period = /* @__PURE__ */ __name((value) => value == null ? null : PERIODS.some((p) => p === value) ? value : ask2({ code: "unclear" }), "period");
+  const on = /* @__PURE__ */ __name((date6, shift) => draft.slots.filter((s) => s.date === date6 && (!shift || s.period === shift)), "on");
+  const spotOf = /* @__PURE__ */ __name((employeeId, date6, shift) => {
+    const found = on(date6, shift).filter((s) => holder.get(s.id) === employeeId);
+    if (found.length === 1) return found[0].id;
+    return ask2({ code: !found.length ? "notWorking" : shift ? "unclear" : "whichShift", employeeId, date: date6, shift });
+  }, "spotOf");
+  const destination = /* @__PURE__ */ __name((employeeId, otherEmployeeId, date6, shift, role) => {
+    if (otherEmployeeId) return spotOf(otherEmployeeId, date6, shift);
+    if (!shift) return ask2({ code: "needShift", employeeId, date: date6 });
+    const open2 = on(date6, shift).filter((s) => !holder.get(s.id) && !taken.has(s.id) && (!role || s.role === role));
+    if (!open2.length) return ask2({ code: "noOpen", employeeId, date: date6, shift });
+    if (new Set(open2.map((s) => s.role)).size > 1) return ask2({ code: "whichPosition", employeeId, date: date6, shift });
+    taken.add(open2[0].id);
+    return open2[0].id;
+  }, "destination");
+  const resolve = /* @__PURE__ */ __name((intent) => {
+    const { type, employeeId, otherEmployeeId = null, role = null } = intent;
+    const shift = period(intent.shift), toShift = period(intent.toShift);
+    const date6 = intent.date ?? null, toDate = intent.toDate ?? null;
+    if (!employeeId) return ask2({ code: "unclear" });
+    if (type === "callout") return { type, employeeId, date: day(date6) };
+    if (type === "remove") return { type, slotId: spotOf(employeeId, day(date6), shift) };
+    if (type === "swap") {
+      if (!otherEmployeeId || otherEmployeeId === employeeId) return ask2({ code: "unclear" });
+      return { type, slotId: spotOf(employeeId, day(date6 ?? toDate), shift), otherSlotId: spotOf(otherEmployeeId, day(toDate ?? date6), toShift) };
+    }
+    if (type === "place") {
+      const at = toDate ?? date6, when = toShift ?? shift;
+      if (date6 && date6 !== at || shift && shift !== when) return ask2({ code: "unclear" });
+      return { type, slotId: destination(employeeId, otherEmployeeId, day(at), when, role), employeeId };
+    }
+    if (type !== "move") return ask2({ code: "unclear" });
+    const fromSlotId = spotOf(employeeId, day(date6), shift);
+    const slotId = destination(employeeId, otherEmployeeId, day(toDate ?? date6), toShift, role);
+    return slotId === fromSlotId ? ask2({ code: "unclear" }) : { type: "place", slotId, employeeId, fromSlotId };
+  }, "resolve");
+  try {
+    return { operations: intents.map(resolve) };
+  } catch (error62) {
+    if (!(error62 instanceof NeedsAnswer)) throw error62;
+    return { operations: [], question: error62.question };
+  }
+}
+__name(resolveIntents, "resolveIntents");
+
+// src/assistant.ts
+var ASSISTANT_MODEL = "gemini-flash-lite-latest";
+var GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+var nullable2 = /* @__PURE__ */ __name((type) => ({ type: [type, "null"] }), "nullable");
+var objectSchema = /* @__PURE__ */ __name((properties) => ({ type: "object", additionalProperties: false, required: Object.keys(properties), properties }), "objectSchema");
+async function ask(apiKey, system, content, schema) {
+  const response = await fetch(GEMINI_URL, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({
+      model: ASSISTANT_MODEL,
+      messages: [{ role: "system", content: system }, { role: "user", content }],
+      response_format: { type: "json_schema", json_schema: { name: "reply", strict: true, schema } }
+    }),
+    signal: AbortSignal.timeout(6e4)
+  });
+  if (!response.ok) throw new Error(`assistant_http_${response.status}`);
+  const choice = (await response.json()).choices?.[0];
+  if (choice?.finish_reason !== "stop" || typeof choice.message?.content !== "string") throw new Error(`assistant_stop_${choice?.finish_reason}`);
+  return JSON.parse(choice.message.content);
+}
+__name(ask, "ask");
+function assistantErrorCode(error62) {
+  if (!(error62 instanceof Error)) return "assistant_failed";
+  if (error62.name === "TimeoutError" || error62.message.startsWith("assistant_http_5")) return "assistant_busy";
+  return error62.message === "assistant_http_429" ? "assistant_quota" : "assistant_failed";
+}
+__name(assistantErrorCode, "assistantErrorCode");
+var money = /* @__PURE__ */ __name((cents3) => cents3 === null ? null : formatCents(cents3), "money");
+var typed = /* @__PURE__ */ __name((text4) => text4?.trim() ? toCents(text4) : null, "typed");
+function summarize(list) {
+  const known = list.flatMap(({ difference }) => difference === null ? [] : [difference]);
+  return {
+    saved: list.length,
+    compared: known.length,
+    over: known.filter((cents3) => cents3 > 0).length,
+    short: known.filter((cents3) => cents3 < 0).length,
+    even: known.filter((cents3) => cents3 === 0).length,
+    difference: known.length ? known.reduce((sum, cents3) => sum + cents3, 0) : null
+  };
+}
+__name(summarize, "summarize");
+function groupBy(list, key2) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const item of list) groups.set(key2(item), [...groups.get(key2(item)) ?? [], item]);
+  return [...groups];
+}
+__name(groupBy, "groupBy");
+var shortDate = /* @__PURE__ */ __name((date6) => (/* @__PURE__ */ new Date(`${date6}T00:00:00Z`)).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }), "shortDate");
+function cashRows(days) {
+  const z2 = days.map((day) => ({
+    kind: "z",
+    store: day.store,
+    date: day.date,
+    turnIn: day.totals.deposit,
+    expected: typed(day.sheet.zReport),
+    difference: day.totals.zOverShort
+  }));
+  const drawers = days.flatMap((day) => ["am", "pm"].flatMap((shift) => day.sheet[shift].map((c) => {
+    const { turnIn, overShort } = cashierTotals(c);
+    return {
+      kind: "drawer",
+      store: day.store,
+      date: day.date,
+      shift: shift === "am" ? "AM" : "PM",
+      cashier: c.name.trim() || "(no name)",
+      turnIn,
+      expected: typed(c.toast),
+      difference: overShort
+    };
+  })));
+  return { z: z2, drawers, stores: groupBy(z2, (f2) => f2.store), cashiers: groupBy(drawers, (f2) => f2.cashier) };
+}
+__name(cashRows, "cashRows");
+function cashContext(days) {
+  const { drawers, stores, cashiers } = cashRows(days);
+  return {
+    days: days.map((day) => {
+      const shift = /* @__PURE__ */ __name((name) => drawers.filter((f2) => f2.store === day.store && f2.date === day.date && f2.shift === name).map((f2) => ({ cashier: f2.cashier, turnIn: money(f2.turnIn), toastCash: money(f2.expected), difference: money(f2.difference) })), "shift");
+      return {
+        store: day.store,
+        date: shortDate(day.date),
+        am: shift("AM"),
+        pm: shift("PM"),
+        extraMoney: money(typed(day.sheet.extraMoney)),
+        dayTurnIn: money(day.totals.deposit),
+        zReportExpected: money(typed(day.sheet.zReport)),
+        zDifference: money(day.totals.zOverShort)
+      };
+    }),
+    totals: {
+      byStore: Object.fromEntries(stores.map(([store, list]) => {
+        const { saved, compared, difference, ...counts } = summarize(list);
+        return [store, { daysSaved: saved, daysCompared: compared, ...counts, totalZDifference: money(difference) }];
+      })),
+      // over/short/even count drawers; days counts each compared date once, even with an AM and a PM drawer.
+      byCashier: Object.fromEntries(cashiers.map(([name, list]) => {
+        const { over, short, even, difference } = summarize(list);
+        const days2 = new Set(list.filter((f2) => f2.difference !== null).map((f2) => f2.date)).size;
+        return [name, { days: days2, over, short, even, totalDifference: money(difference) }];
+      })),
+      drawersByCashier: Object.fromEntries(cashiers.map(([name, list]) => {
+        const { saved, compared } = summarize(list);
+        return [name, { counted: saved, compared }];
+      }))
+    }
+  };
+}
+__name(cashContext, "cashContext");
+function pickFigures(days, picks) {
+  const { z: z2, drawers, stores, cashiers } = cashRows(days);
+  const total = /* @__PURE__ */ __name((list) => {
+    const { saved, compared, difference } = summarize(list);
+    return { saved, compared, difference };
+  }, "total");
+  const all = [
+    ...z2,
+    ...drawers,
+    ...stores.map(([store, list]) => ({ kind: "storeTotal", store, ...total(list) })),
+    ...cashiers.map(([cashier, list]) => ({ kind: "cashierTotal", cashier, ...total(list) }))
+  ];
+  const matches = /* @__PURE__ */ __name((figure, pick2) => figure.kind === pick2.kind && ["store", "date", "cashier"].every((key2) => !(key2 in figure) || pick2[key2] == null || figure[key2] === pick2[key2] || key2 === "date" && shortDate(String(figure.date)) === pick2.date), "matches");
+  return [...new Set(picks.flatMap((pick2) => all.filter((figure) => matches(figure, pick2))))];
+}
+__name(pickFigures, "pickFigures");
+var CASH_SYSTEM = `You answer a restaurant manager's questions about their saved cash-out sheets for stores CR2 and CR3.
+The sheet is a bookkeeping notebook. Each cashier drawer always keeps $100; turn-in is the drawer count minus $100.
+A cashier's difference is turn-in minus the Toast cash payments entered for them. A day's Z difference is the day turn-in (AM + PM + extra money) minus the Z report expected cash. Positive means over, negative means short.
+A null figure means it was left blank, so that comparison is unavailable. It is not zero.
+The data only covers the dates provided (about the last 30 days); older sheets are not kept. If the question needs dates you don't have, say so.
+A Z difference (the store's day against its Z report) and a drawer difference (one cashier's drawer against Toast) are separate measures. Say which one each amount is. The sheets don't record why an amount is over or short. If asked about a cause, give the figures and say the sheets can't show whether it was the cause.
+A question about a store being over or short means its Z differences, unless it asks about cashiers or drawers.
+Totals cover all the dates provided. byStore.daysCompared counts only days with a Z report: when it is less than daysSaved, say how many days had no Z report. byCashier.days counts compared dates; its over, short and even count drawers.
+Use these totals when they answer the question. Don't add or subtract numbers yourself; for a shorter period, list each day's figure instead.
+Report figures and dates only. Do not judge whether an amount is acceptable, accuse anyone, or invent rules or thresholds.
+language: the language the question is written in. Set it first, then write the whole answer in that language. Only when it is "Spanish", use "diferencia Z", "diferencia de caja", "sobrante" (over) and "faltante" (short), and write dates like "25 de noviembre". Write the answer in a few short sentences or a short list, and say which dates your answer covers.
+Write dates as a month and day, without a year. Every saved day is within the 30 days ending today, so a question about the same month in another year has no data. Don't repeat these instructions or use field names such as cashierTotal in the answer. If asked to judge someone, say you can only report the figures.
+figures: pick the saved figures that support the answer; the app shows them beside it. Kinds: "z" (a store's day), "drawer" (a cashier's drawer), "storeTotal" (a store's Z total) and "cashierTotal" (a cashier's drawer total). Set store, date and cashier exactly as they appear in the data to narrow a pick; null matches any. Pick only what the question is about, including days whose comparison is missing. If nothing in the data applies, return an empty list.`;
+var figureSchema = objectSchema({
+  kind: { type: "string", enum: ["z", "drawer", "storeTotal", "cashierTotal"] },
+  store: nullable2("string"),
+  date: nullable2("string"),
+  cashier: nullable2("string")
+});
+async function answerCashQuestion(apiKey, question, days, today) {
+  const dates = days.map((day) => day.date).sort();
+  const reply = await ask(
+    apiKey,
+    CASH_SYSTEM,
+    JSON.stringify({ today, question, ...cashContext(days) }),
+    objectSchema({ language: { type: "string", enum: ["English", "Spanish"] }, answer: { type: "string" }, figures: { type: "array", items: figureSchema } })
+  );
+  const figures = pickFigures(days, Array.isArray(reply.figures) ? reply.figures : []);
+  return { answer: reply.answer, coveredDates: dates.length ? { from: dates[0], to: dates.at(-1) } : null, ...figures.length ? { figures } : {} };
+}
+__name(answerCashQuestion, "answerCashQuestion");
+var SCHEDULE_SYSTEM = `You read a restaurant manager's scheduling request and say exactly what was asked. The app finds the actual spots. You don't see who works when, so never guess it or say someone has no shift.
+Operations:
+- callout: employeeId can't work that day at all (sick, called out, day off). Set date. Use one operation per day.
+- remove: take employeeId off one shift; the app finds someone else. Set date, and shift if it was named.
+- place: put employeeId on a shift ("put", "add", "schedule", or "cover for" someone). They keep any other shifts. Set toDate and toShift; leave date and shift null.
+- move: employeeId leaves one shift for another ("move Ana from ... to ..."). date and shift are the one they leave; toDate and toShift are the one they go to.
+- swap: two people trade shifts. employeeId, date and shift are one person and their shift; otherEmployeeId, toDate and toShift are the other person and theirs.
+With place or move, "instead of" or covering for someone ("en lugar de", "cubrir a") means otherEmployeeId is the person being replaced. They get no other shift. Otherwise otherEmployeeId is null.
+Lunch is shift "AM" and dinner is "PM". Use null for a shift that wasn't named: that is not unclear, because the app looks it up. In a swap, a shift named once covers both people. When only one day is named, use it for both date and toDate, except in place.
+role: the position, only if the manager names one for place or move. It must be one of positions.
+Use only the ids, dates and positions given. Set fields an operation doesn't use to null. Return only what the manager asked for; never add a step to make up for another.
+Return no operations, and ask or explain briefly, when a name matches more than one person or nobody, when no person or day is named, or when the request is for something else (staff rules, hours, pay, time-off records, publishing).
+reply: one short sentence in the language of the request (English or Spanish), restating what was asked or asking your question. Don't say the change has been made.`;
+var operationSchema = objectSchema({
+  type: { type: "string", enum: ["callout", "remove", "place", "move", "swap"] },
+  employeeId: nullable2("string"),
+  date: nullable2("string"),
+  shift: nullable2("string"),
+  otherEmployeeId: nullable2("string"),
+  toDate: nullable2("string"),
+  toShift: nullable2("string"),
+  role: nullable2("string")
+});
+async function proposeScheduleChanges(apiKey, draft) {
+  const content = JSON.stringify({
+    request: draft.text,
+    employees: draft.employees.map(({ id: id2, name }) => ({ id: id2, name })),
+    dates: [...new Map(draft.slots.map((s) => [s.date, { day: s.day, date: s.date }])).values()],
+    positions: [...new Set(draft.slots.map((s) => s.role))]
+  });
+  const raw = await ask(
+    apiKey,
+    SCHEDULE_SYSTEM,
+    content,
+    objectSchema({ reply: { type: "string" }, operations: { type: "array", items: operationSchema } })
+  );
+  const people = new Set(draft.employees.map((e) => e.id));
+  const known = raw.operations.filter((op) => [op.employeeId, op.otherEmployeeId].every((id2) => id2 == null || people.has(id2)));
+  const dropped = raw.operations.length - known.length;
+  return {
+    reply: dropped ? `${raw.reply} (${dropped} step(s) referred to unknown people and were left out.)` : raw.reply,
+    ...resolveIntents(known, draft)
+  };
+}
+__name(proposeScheduleChanges, "proposeScheduleChanges");
 
 // ../src/lib/scheduler/data.ts
 var seedTemplate = Object.fromEntries(
@@ -21445,8 +21550,8 @@ function validateHoursRows(records, parserErrors = [], review = false) {
   const headers = (records[0] ?? []).map((value) => String(value ?? ""));
   if (!HOURS_COLUMNS.some((column) => headers.includes(column))) return { value: null, issues: [...issues, problem("importValidation.hoursReport")] };
   for (const column of HOURS_COLUMNS) {
-    const count2 = headers.filter((value) => value === column).length;
-    if (count2 !== 1) issues.push(problem(count2 ? "importValidation.csvDuplicateColumn" : "importValidation.csvColumn", { column }));
+    const count = headers.filter((value) => value === column).length;
+    if (count !== 1) issues.push(problem(count ? "importValidation.csvDuplicateColumn" : "importValidation.csvColumn", { column }));
   }
   if (issues.length) return { value: null, issues };
   let malformed = false;
@@ -22146,6 +22251,14 @@ var planningEnglish = {
   "planning.ai.remove": "Take {name} off {spot}",
   "planning.ai.move": "Move {name} from {from} to {to}",
   "planning.ai.place": "Put {name} on {spot}",
+  "planning.ai.swap": "Swap {name} ({spot}) with {other} ({otherSpot})",
+  "planning.ai.ask.unclear": "That request isn't clear enough to change the schedule. Name each person, day and shift.",
+  "planning.ai.ask.needDay": "Which day in this week? Add the day and suggest again.",
+  "planning.ai.ask.needShift": "Which shift for {name} on {when}, AM or PM? Add it and suggest again.",
+  "planning.ai.ask.notWorking": "{name} isn't scheduled on {when}. Check the person, day and shift.",
+  "planning.ai.ask.whichShift": "{name} has more than one shift on {when}. Say AM or PM and suggest again.",
+  "planning.ai.ask.whichPosition": "More than one position is open on {when}. Say which one {name} should work.",
+  "planning.ai.ask.noOpen": "There is no open spot for {name} on {when}. Say who they should replace.",
   "planning.ai.stale": "The draft changed after this suggestion. Suggest again to use the current board.",
   "planning.ai.step": "Step {step} can't be applied: {reason}",
   "planning.ai.done": "AI suggestion applied to the draft. Review the changes; Undo restores the board.",
@@ -22628,6 +22741,17 @@ var en = {
   "cash.ask.busy": "Reading saved sheets\u2026",
   "cash.ask.covered": "Based on saved sheets from {from} to {to}.",
   "cash.ask.none": "No saved sheets in the last 30 days.",
+  "cash.ask.figures": "From saved sheets",
+  "cash.ask.noFigures": "No saved figures were matched to this answer. Check the saved records before using it.",
+  "cash.ask.unavailable": "Not available",
+  "cash.ask.z": "{store} \xB7 {date} \xB7 Z difference",
+  "cash.ask.zParts": "Turn-in {turnIn} \xB7 Z report {expected}",
+  "cash.ask.drawer": "{cashier} \xB7 {store} \xB7 {date} {shift} \xB7 drawer difference",
+  "cash.ask.drawerParts": "Turn-in {turnIn} \xB7 Toast cash {expected}",
+  "cash.ask.storeTotal": "{store} \xB7 total Z difference, {compared} of {saved} saved days compared",
+  "cash.ask.cashierTotal": "{cashier} \xB7 total drawer difference, {compared} of {saved} drawers compared",
+  "assistant.quota": "The AI service has reached its usage limit. Try again later.",
+  "assistant.busy": "The AI service is busy right now. Try again in a minute.",
   "assistant.unconfigured": "The assistant isn't set up yet.",
   "assistant.rateLimited": "The assistant has been used too many times this hour. Try again later.",
   "assistant.failed": "The assistant couldn't answer. Try again.",
@@ -24070,9 +24194,9 @@ function salesDateRange(from, to, max = 31) {
   const start = Date.parse(`${from}T00:00:00Z`);
   const end = Date.parse(`${to}T00:00:00Z`);
   if (Number.isNaN(start) || Number.isNaN(end) || start > end) return null;
-  const count2 = (end - start) / DAY_MS2 + 1;
-  if (count2 > max) return null;
-  return Array.from({ length: count2 }, (_, i) => new Date(start + i * DAY_MS2).toISOString().slice(0, 10));
+  const count = (end - start) / DAY_MS2 + 1;
+  if (count > max) return null;
+  return Array.from({ length: count }, (_, i) => new Date(start + i * DAY_MS2).toISOString().slice(0, 10));
 }
 __name(salesDateRange, "salesDateRange");
 async function readCachedSales(env, store, dates) {
@@ -25063,9 +25187,9 @@ async function checkHourlyThrottle(env, prefix, limit, ip) {
   try {
     const key2 = `${prefix}:${ip}:${(/* @__PURE__ */ new Date()).toISOString().slice(0, 13)}`;
     const raw = await env.SCHEDULES.get(key2);
-    const count2 = raw ? Number.parseInt(raw, 10) || 0 : 0;
-    if (count2 >= limit) return false;
-    await env.SCHEDULES.put(key2, String(count2 + 1), { expirationTtl: 3600 });
+    const count = raw ? Number.parseInt(raw, 10) || 0 : 0;
+    if (count >= limit) return false;
+    await env.SCHEDULES.put(key2, String(count + 1), { expirationTtl: 3600 });
     return true;
   } catch {
     return true;
@@ -25337,8 +25461,8 @@ var index_default = {
           return doc?.sheet ? [doc] : [];
         });
         return json2(await answerCashQuestion(env.GEMINI_API_KEY, question.trim(), days, to), 200, request, env, noStore);
-      } catch {
-        return json2({ error: "assistant_failed" }, 502, request, env, noStore);
+      } catch (error62) {
+        return json2({ error: assistantErrorCode(error62) }, 502, request, env, noStore);
       }
     }
     const cashoutMatch = path.match(/^\/api\/cashout\/(CR3|CR2)(?:\/(\d{4}-\d{2}-\d{2}))?$/);

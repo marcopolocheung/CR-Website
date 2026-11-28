@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { sample, slots as fixtureSlots } from '../../components/scheduler-prototype/model'
-import { AssistantStepProblem, prepareAssistantOps } from './assistant'
+import { AssistantStepProblem, prepareAssistantOps, resolveIntents, type AssistantIntent } from './assistant'
 import { repairSchedule } from './repair'
 import { validateSchedule } from './validator'
 
@@ -50,3 +50,118 @@ test('a failing step names its number and nothing is applied', () => {
   input.assignments[0] = { ...input.assignments[0], locked: true }
   fails([{ type: 'place', slotId: fixtureSlots[0].id, employeeId: 'sample-2' }], 1, 'keptDestination')
 })
+
+test('a swap of two people applies when each step names the spot they leave', () => {
+  const input = fixture()
+  const valid = (assignments: typeof input.assignments) => validateSchedule({ ...input, assignments, requireCoverage: false }).length === 0
+  const swapped = (a: typeof input.assignments[number], b: typeof a) => input.assignments.map(x =>
+    x.slotId === a.slotId ? { ...x, employeeId: b.employeeId } : x.slotId === b.slotId ? { ...x, employeeId: a.employeeId } : x)
+  const [a, b] = input.assignments.flatMap((x, i) => input.assignments.slice(i + 1).map(y => [x, y] as const))
+    .find(([x, y]) => x.employeeId !== y.employeeId && !x.locked && !y.locked && valid(swapped(x, y)))!
+  const { assignments } = prepareAssistantOps(input, [
+    { type: 'place', slotId: b.slotId, employeeId: a.employeeId, fromSlotId: a.slotId },
+    { type: 'place', slotId: a.slotId, employeeId: b.employeeId, fromSlotId: b.slotId },
+  ])
+  const at = (slotId: string) => assignments.find(x => x.slotId === slotId)
+  assert.deepEqual([at(b.slotId)?.employeeId, at(a.slotId)?.employeeId], [a.employeeId, b.employeeId])
+  assert(at(a.slotId)?.locked && at(b.slotId)?.locked)
+})
+
+/** Lunch (AM) is Maria and Luis, dinner (PM) is Kevin and Ana. Wednesday PM has two open server spots and one open cashier spot. */
+const week = () => {
+  const spot = (id: string, date: string, period: 'AM' | 'PM', role = 'server') => ({ id, date, period, role })
+  const slots = ['2026-11-30', '2026-12-01', '2026-12-05'].flatMap(date => [
+    spot(`${date}-am1`, date, 'AM'), spot(`${date}-am2`, date, 'AM'), spot(`${date}-pm1`, date, 'PM'), spot(`${date}-pm2`, date, 'PM')])
+  const assignments = slots.map(s => ({ slotId: s.id, employeeId: { am1: 'maria', am2: 'luis', pm1: 'kevin', pm2: 'ana' }[s.id.slice(-3)]! }))
+  const open = [spot('wed-1', '2026-12-02', 'PM'), spot('wed-2', '2026-12-02', 'PM'), spot('wed-c', '2026-12-02', 'PM', 'cashier')]
+  return { slots: [...slots, ...open], assignments }
+}
+const intent = (type: AssistantIntent['type'], fields: Partial<AssistantIntent>): AssistantIntent =>
+  ({ type, employeeId: null, date: null, shift: null, otherEmployeeId: null, toDate: null, toShift: null, role: null, ...fields })
+const resolve = (...intents: AssistantIntent[]) => resolveIntents(intents, week())
+const [MON, TUE, WED, SAT] = ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-05']
+
+test('a swap without shifts finds the one spot each person has that day', () => {
+  const found = { operations: [{ type: 'swap', slotId: `${SAT}-pm1`, otherSlotId: `${SAT}-am2` }] }
+  assert.deepEqual(resolve(intent('swap', { employeeId: 'kevin', date: SAT, otherEmployeeId: 'luis', toDate: SAT })), found)
+  assert.deepEqual(resolve(intent('swap', { employeeId: 'kevin', date: SAT, otherEmployeeId: 'luis' })), found, 'one named day covers both people')
+})
+
+test('"instead of" replaces that person without giving them another spot', () => {
+  assert.deepEqual(resolve(intent('move', { employeeId: 'luis', date: MON, shift: 'AM', otherEmployeeId: 'kevin', toDate: MON, toShift: 'PM' })),
+    { operations: [{ type: 'place', slotId: `${MON}-pm1`, employeeId: 'luis', fromSlotId: `${MON}-am2` }] })
+})
+
+test('putting someone in a spot leaves their other spots alone, even when the model repeats the destination', () => {
+  for (const extra of [{}, { date: TUE, shift: 'PM' }])
+    assert.deepEqual(resolve(intent('place', { employeeId: 'luis', otherEmployeeId: 'ana', toDate: TUE, toShift: 'PM', ...extra })),
+      { operations: [{ type: 'place', slotId: `${TUE}-pm2`, employeeId: 'luis' }] })
+})
+
+test('remove finds the spot by person, day and shift, and a call-out needs no spot', () => {
+  assert.deepEqual(resolve(intent('remove', { employeeId: 'luis', date: TUE, shift: 'AM' }), intent('callout', { employeeId: 'chris', date: MON })),
+    { operations: [{ type: 'remove', slotId: `${TUE}-am2` }, { type: 'callout', employeeId: 'chris', date: MON }] })
+})
+
+test('open spots are used once each, and a choice between positions is asked', () => {
+  const put = (employeeId: string, role: string | null) => intent('place', { employeeId, toDate: WED, toShift: 'PM', role })
+  assert.deepEqual(resolve(put('maria', 'server'), put('chris', 'server')),
+    { operations: [{ type: 'place', slotId: 'wed-1', employeeId: 'maria' }, { type: 'place', slotId: 'wed-2', employeeId: 'chris' }] })
+  assert.deepEqual(resolve(put('maria', null)), { operations: [], question: { code: 'whichPosition', employeeId: 'maria', date: WED, shift: 'PM' } })
+})
+
+test('anything that does not match the schedule is asked, and nothing is proposed', () => {
+  const asks = (code: string, ...intents: AssistantIntent[]) => {
+    const result = resolve(...intents)
+    assert.deepEqual([result.operations, result.question?.code], [[], code])
+  }
+  const fine = intent('callout', { employeeId: 'ana', date: MON })
+  asks('notWorking', fine, intent('move', { employeeId: 'luis', date: TUE, shift: 'PM', otherEmployeeId: 'ana', toDate: TUE, toShift: 'PM' }))
+  asks('notWorking', intent('swap', { employeeId: 'chris', date: SAT, otherEmployeeId: 'luis', toDate: SAT }))
+  asks('needDay', intent('swap', { employeeId: 'kevin', otherEmployeeId: 'luis' }))
+  asks('needDay', intent('callout', { employeeId: 'kevin', date: '2027-01-01' }))
+  asks('needShift', intent('place', { employeeId: 'chris', toDate: MON }))
+  asks('noOpen', intent('place', { employeeId: 'chris', toDate: MON, toShift: 'PM' }))
+  asks('unclear', intent('swap', { employeeId: 'kevin', date: SAT }))
+  asks('unclear', intent('swap', { employeeId: 'kevin', date: SAT, otherEmployeeId: 'kevin', toDate: SAT }))
+  asks('unclear', intent('remove', { employeeId: 'luis', date: TUE, shift: 'lunch' }))
+  asks('unclear', intent('place', { employeeId: 'luis', otherEmployeeId: 'ana', date: MON, shift: 'AM', toDate: TUE, toShift: 'PM' }))
+  asks('unclear', intent('move', { employeeId: 'luis', date: MON, shift: 'AM', otherEmployeeId: 'luis', toDate: MON, toShift: 'AM' }))
+})
+
+test('someone with two spots that day is asked about', () => {
+  const double = week()
+  double.assignments = double.assignments.map(a => (a.slotId === `${SAT}-am1` ? { ...a, employeeId: 'kevin' } : a))
+  assert.deepEqual(resolveIntents([intent('remove', { employeeId: 'kevin', date: SAT })], double),
+    { operations: [], question: { code: 'whichShift', employeeId: 'kevin', date: SAT, shift: null } })
+})
+
+test('a swap step exchanges both people at once', () => {
+  const input = fixture()
+  const { a, b } = swappable(input)
+  const { assignments } = prepareAssistantOps(input, [{ type: 'swap', slotId: a.slotId, otherSlotId: b.slotId }])
+  const at = (slotId: string) => assignments.find(x => x.slotId === slotId)
+  assert.deepEqual([at(a.slotId), at(b.slotId)].map(x => [x?.employeeId, x?.locked]), [[b.employeeId, true], [a.employeeId, true]])
+  assert.equal(assignments.length, input.assignments.length, 'nobody else lost a spot')
+})
+
+test('a swap step fails as a whole when either side breaks a rule', () => {
+  const input = fixture()
+  const { a, b } = swappable(input)
+  const fails = (over: Partial<typeof input>, code: string) =>
+    assert.throws(() => prepareAssistantOps({ ...input, ...over }, [{ type: 'swap', slotId: a.slotId, otherSlotId: b.slotId }]),
+      (e: unknown) => e instanceof AssistantStepProblem && e.problem.code === code)
+  fails({ assignments: input.assignments.map(x => (x.slotId === b.slotId ? { ...x, locked: true } : x)) }, 'keptDestination')
+  fails({ assignments: input.assignments.filter(x => x.slotId !== b.slotId) }, 'unknown')
+  fails({ employees: input.employees.map(e => (e.id === b.employeeId ? { ...e, recurringAvailability: {} } : e)) }, 'unavailable')
+  fails({ employees: input.employees.map(e => (e.id === a.employeeId ? { ...e, roles: [] } : e)) }, 'unqualified')
+})
+
+/** Two filled spots whose people can legally trade places in the sample week. */
+function swappable(input: ReturnType<typeof fixture>) {
+  const traded = (x: typeof input.assignments[number], y: typeof x) => input.assignments.map(z =>
+    z.slotId === x.slotId ? { ...z, employeeId: y.employeeId } : z.slotId === y.slotId ? { ...z, employeeId: x.employeeId } : z)
+  for (const [i, a] of input.assignments.entries()) for (const b of input.assignments.slice(i + 1))
+    if (a.employeeId !== b.employeeId && validateSchedule({ ...input, assignments: traded(a, b), requireCoverage: false }).length === 0) return { a, b }
+  throw new Error('the sample week has no legal swap')
+}

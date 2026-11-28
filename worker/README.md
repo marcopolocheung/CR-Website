@@ -300,15 +300,19 @@ wrangler deploys.
 Optional. Set the Worker secret `GEMINI_API_KEY` (a Google AI Studio API key) to turn on:
 
 - `POST /api/assistant/cash` `{ question, to }`: answers questions about the last 30 days of saved cash-out sheets for both stores. Read-only.
-- `POST /api/assistant/schedule` `{ text, weekStart, employees, slots, assignments }`: turns a sentence like "Maria called out Friday" into proposed steps (`callout`, `remove`, `place`). The scheduler applies them to the draft only after the manager chooses **Apply to draft**, through the normal adjustment and Undo.
+- `POST /api/assistant/schedule` `{ text, weekStart, employees, slots, assignments }`: turns a sentence like "Maria called out Friday" into proposed steps (`callout`, `remove`, `place`, `swap`). Gemini only reads the request (what to do, who, which day and any shift named); the Worker finds the spots in the submitted draft. If a request doesn't match exactly one spot, the reply has a `question` and no steps. The scheduler applies them to the draft only after the manager chooses **Apply to draft**, through the normal adjustment and Undo.
 
-Both need the manager code and have their own limit of 30 calls per hour per IP (`429`). Without the secret they answer `503 assistant_unconfigured`, and the panels say the assistant isn't set up. Each call sends the question plus the needed staff names, shifts or cash figures to Google's Gemini API, using model `gemini-flash-latest` through its OpenAI-compatible endpoint. Use a key from a project with billing turned on: Google's terms let it use free-tier API content to improve its products. Neither route writes records.
+Both need the manager code and have their own limit of 30 calls per hour per IP (`429`). Without the secret they answer `503 assistant_unconfigured`, and the panels say the assistant isn't set up. Cash calls send the question, cashier names and cash figures to Google's Gemini API. Schedule calls send the request, staff names and ids, the week's dates and the position names, but not who works which shift. Both use model `gemini-flash-lite-latest` through Gemini's OpenAI-compatible endpoint. The owner chose a free-tier key. Google's terms let it use free-tier API content to improve its products; a key from a project with billing turned on avoids that. Neither route writes records.
+
+Cash answers include `figures` when the model picks saved records. The model only chooses which records; the Worker reads every amount from the saved sheets. A null `difference` means that comparison is unavailable, not zero. When Gemini fails, both routes answer `502` with `assistant_quota` (Gemini's limit reached), `assistant_busy` (busy or timed out) or `assistant_failed`.
 
 ```sh
 wrangler secret put GEMINI_API_KEY --config worker/wrangler.toml
 ```
 
-For local testing, put `GEMINI_API_KEY=...` in `worker/.dev.vars`.
+Use one key. Don't rotate free-tier keys when one reaches its limit: Google's API terms don't allow getting around usage limits. If one key isn't enough, turn on billing for its project.
+
+For local testing, put `GEMINI_API_KEY=...` in the repository-root `.env` or in `worker/.dev.vars`, which wins if both set it. `npm run worker:dev:local` loads both files; plain `wrangler dev` does not read the root `.env`. The manager code, `SCHEDULE_WRITE_TOKEN`, must also be set in one of them.
 
 ## Deploy option A: dashboard paste (what you already did)
 

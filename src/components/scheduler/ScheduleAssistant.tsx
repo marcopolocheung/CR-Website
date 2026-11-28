@@ -1,15 +1,15 @@
 'use client'
 
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { translate } from '@/lib/internal-tools/i18n'
 import type { Locale } from '@/lib/internal-tools/contracts'
 import { AssistantError, suggestScheduleChanges, type AssistantFailure } from '@/lib/assistant-client'
-import { AssistantStepProblem, prepareAssistantOps, type AssistantOp } from '@/lib/scheduler/assistant'
+import { AssistantStepProblem, prepareAssistantOps, type AssistantOp, type AssistantProposal } from '@/lib/scheduler/assistant'
 import type { RepairInput } from '@/lib/scheduler/repair'
 import { planningDate } from './planning-format'
 import css from './planning.module.css'
 
-type Suggestion = { reply: string; operations: AssistantOp[]; draftKey: string }
+type Suggestion = AssistantProposal & { draftKey: string }
 
 /** Plain-language draft edits. The AI only proposes; the manager applies through the normal adjustment (with Undo). */
 export default function ScheduleAssistant({ input, weekStart, draftKey, token, locale, disabled, onApply, onRecord, onDenied }: {
@@ -21,21 +21,37 @@ export default function ScheduleAssistant({ input, weekStart, draftKey, token, l
   const [busy, setBusy] = useState(false)
   const [suggestion, setSuggestion] = useState<Suggestion | null>(null)
   const [failure, setFailure] = useState<AssistantFailure | null>(null)
-  const [problem, setProblem] = useState('')
   const [applied, setApplied] = useState(false)
   const name = (id?: string) => input.employees.find(e => e.id === id)?.name ?? '?'
   const spot = (id?: string) => {
     const slot = input.slots.find(s => s.id === id)
     return slot?.date ? `${planningDate(slot.date, locale)} · ${slot.period} · ${slot.label}` : '?'
   }
+  const holder = (slotId: string) => name(input.assignments.find(a => a.slotId === slotId)?.employeeId)
+  const describeQuestion = ({ code, employeeId, date, shift }: NonNullable<AssistantProposal['question']>) => t(`planning.ai.ask.${code}`, {
+    name: name(employeeId), when: [date && planningDate(date, locale), shift].filter(Boolean).join(' · ') })
   const describe = (op: AssistantOp) => op.type === 'callout' ? t('planning.ai.callout', { name: name(op.employeeId), date: planningDate(op.date, locale) })
-    : op.type === 'remove' ? t('planning.ai.remove', { name: name(input.assignments.find(a => a.slotId === op.slotId)?.employeeId), spot: spot(op.slotId) })
+    : op.type === 'swap' ? t('planning.ai.swap', { name: holder(op.slotId), spot: spot(op.slotId), other: holder(op.otherSlotId), otherSpot: spot(op.otherSlotId) })
+    : op.type === 'remove' ? t('planning.ai.remove', { name: holder(op.slotId), spot: spot(op.slotId) })
     : op.fromSlotId ? t('planning.ai.move', { name: name(op.employeeId), from: spot(op.fromSlotId), to: spot(op.slotId) })
     : t('planning.ai.place', { name: name(op.employeeId), spot: spot(op.slotId) })
 
+  const stale = !!suggestion && suggestion.draftKey !== draftKey
+  // Checked as soon as the suggestion arrives, so a step that can't be applied is flagged before Apply.
+  const blocked = useMemo(() => {
+    if (!suggestion || stale) return null
+    try { prepareAssistantOps(input, suggestion.operations); return null }
+    catch (caught) {
+      if (!(caught instanceof AssistantStepProblem)) throw caught
+      return caught
+    }
+  }, [input, suggestion, stale])
+  const problem = !suggestion?.operations.length || applied ? '' : stale ? t('planning.ai.stale') : blocked ? t('planning.ai.step', { step: blocked.step,
+    reason: t(blocked.problem.code === 'unavailable' ? 'planning.unavailablePlacement' : `planning.${blocked.problem.code}`) }) : ''
+
   async function suggest() {
     if (busy || disabled || !text.trim()) return
-    setBusy(true); setFailure(null); setProblem(''); setApplied(false); setSuggestion(null)
+    setBusy(true); setFailure(null); setApplied(false); setSuggestion(null)
     const sentKey = draftKey
     try {
       const proposal = await suggestScheduleChanges({
@@ -51,20 +67,11 @@ export default function ScheduleAssistant({ input, weekStart, draftKey, token, l
     } finally { setBusy(false) }
   }
   function apply() {
-    if (!suggestion || disabled) return
-    if (suggestion.draftKey !== draftKey) { setProblem(t('planning.ai.stale')); return }
-    try { prepareAssistantOps(input, suggestion.operations) }
-    catch (caught) {
-      if (!(caught instanceof AssistantStepProblem)) throw caught
-      const code = caught.problem.code
-      setProblem(t('planning.ai.step', { step: caught.step, reason: t(code === 'unavailable' ? 'planning.unavailablePlacement' : `planning.${code}`) }))
-      return
-    }
-    setProblem(''); setApplied(true)
+    if (!suggestion || disabled || stale || blocked) return
+    setApplied(true)
     onApply(suggestion.operations)
   }
 
-  const stale = !!suggestion && suggestion.draftKey !== draftKey
   return <div className={`${css.planning} ${css.panel}`} data-schedule-assistant>
     <label>{t('planning.ai.label')}
       <textarea value={text} maxLength={500} rows={2} disabled={busy} onChange={e => setText(e.target.value)} placeholder={t('planning.ai.placeholder')}
@@ -76,14 +83,15 @@ export default function ScheduleAssistant({ input, weekStart, draftKey, token, l
     </div>
     {failure && <p role="alert" className={css.error}>{t(`assistant.${failure}`)}</p>}
     {suggestion && <div aria-live="polite">
-      <p>{suggestion.reply}</p>
+      {/* The app's own question replaces the AI's sentence, which may assume the request went through. */}
+      <p>{suggestion.question ? describeQuestion(suggestion.question) : suggestion.reply}</p>
       {suggestion.operations.length > 0 && <>
         <ol className="list-decimal pl-6">{suggestion.operations.map((op, index) => <li key={index} className="py-1">
           {describe(op)}
           {op.type === 'callout' && <> <button onClick={() => onRecord(op.employeeId, op.date)}>{t('planning.ai.record')}</button></>}
         </li>)}</ol>
         <div className={css.actions}>
-          <button className={css.primary} disabled={disabled || stale || applied} onClick={apply}>{t('planning.ai.apply')}</button>
+          <button className={css.primary} disabled={disabled || stale || !!blocked || applied} onClick={apply}>{t('planning.ai.apply')}</button>
         </div>
       </>}
     </div>}

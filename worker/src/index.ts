@@ -1,5 +1,5 @@
 import { requestRecord, saveRequests, readRequestMutation } from './schedule-requests'
-import { answerCashQuestion, proposeScheduleChanges } from './assistant'
+import { answerCashQuestion, assistantErrorCode, proposeScheduleChanges } from './assistant'
 import { scheduleAssistantRequestSchema } from '../../src/lib/scheduler/assistant'
 import { parseCashAmount } from '../../src/lib/cashout'
 import { businessDate, isStationId, isStoreId, STATION_STORES, type StationId, type StoreId } from '../../src/lib/internal-tools/contracts'
@@ -1452,8 +1452,8 @@ export default {
         const raws = await Promise.all(CASHOUT_STORES.flatMap(store => cashoutHistoryDates(to).map(date => env.SCHEDULES.get(cashoutKey(store, date)))))
         const days = raws.flatMap(raw => { const doc = raw ? safeParse(raw) as CashoutDay | null : null; return doc?.sheet ? [doc] : [] })
         return json(await answerCashQuestion(env.GEMINI_API_KEY, question.trim(), days, to), 200, request, env, noStore)
-      } catch {
-        return json({ error: 'assistant_failed' }, 502, request, env, noStore)
+      } catch (error) {
+        return json({ error: assistantErrorCode(error) }, 502, request, env, noStore)
       }
     }
 

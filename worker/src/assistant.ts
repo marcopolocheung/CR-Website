@@ -1,10 +1,10 @@
 import { cashierTotals, formatCents, toCents } from '../../src/lib/cashout'
-import type { AssistantOp, AssistantProposal, ScheduleAssistantRequest } from '../../src/lib/scheduler/assistant'
-import { formatTime } from '../../src/lib/scheduler/time'
+import { resolveIntents, type AssistantIntent, type AssistantProposal, type ScheduleAssistantRequest } from '../../src/lib/scheduler/assistant'
+import type { CashFigure } from '../../src/lib/assistant-client'
 import type { CashoutDay } from './index'
 
-// shortcut: the "latest" alias follows Google's newest Flash release; pin a versioned id if answers start to drift.
-export const ASSISTANT_MODEL = 'gemini-flash-latest'
+// shortcut: the "latest" alias follows Google's newest Flash-Lite release; pin a versioned id if answers start to drift.
+export const ASSISTANT_MODEL = 'gemini-flash-lite-latest'
 // Gemini's OpenAI-compatible endpoint: a stable request shape with no SDK in the dashboard bundle.
 export const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions'
 
@@ -30,51 +30,98 @@ async function ask<T>(apiKey: string, system: string, content: string, schema: R
   return JSON.parse(choice.message.content) as T
 }
 
+/** The error code the panels translate; anything unrecognized stays the general failure. */
+export function assistantErrorCode(error: unknown) {
+  if (!(error instanceof Error)) return 'assistant_failed'
+  if (error.name === 'TimeoutError' || error.message.startsWith('assistant_http_5')) return 'assistant_busy'
+  return error.message === 'assistant_http_429' ? 'assistant_quota' : 'assistant_failed'
+}
+
 // --- Cash questions (read-only) ---
 
 const money = (cents: number | null) => (cents === null ? null : formatCents(cents))
 const typed = (text: string | undefined) => (text?.trim() ? toCents(text) : null)
 
-type Tally = { days: number; difference: number; over: number; short: number; even: number }
-const tally = (): Tally => ({ days: 0, difference: 0, over: 0, short: 0, even: 0 })
-function count(t: Tally, cents: number | null) {
-  t.days++
-  if (cents === null) return
-  t.difference += cents
-  if (cents > 0) t.over++
-  else if (cents < 0) t.short++
-  else t.even++
+/** Totals cover only figures that have a comparison; with none, the total is null, not $0. */
+function summarize(list: { difference: number | null }[]) {
+  const known = list.flatMap(({ difference }) => (difference === null ? [] : [difference]))
+  return {
+    saved: list.length, compared: known.length,
+    over: known.filter(cents => cents > 0).length, short: known.filter(cents => cents < 0).length, even: known.filter(cents => cents === 0).length,
+    difference: known.length ? known.reduce((sum, cents) => sum + cents, 0) : null,
+  }
 }
-const showTally = ({ difference, ...rest }: Tally) => ({ ...rest, totalDifference: formatCents(difference) })
+
+type DayFigure = Extract<CashFigure, { kind: 'z' }>
+type DrawerFigure = Extract<CashFigure, { kind: 'drawer' }>
+function groupBy<T>(list: T[], key: (item: T) => string) {
+  const groups = new Map<string, T[]>()
+  for (const item of list) groups.set(key(item), [...(groups.get(key(item)) ?? []), item])
+  return [...groups]
+}
+
+/** "Nov 25": the model sometimes copied years wrong, so it never sees them. Saved days span 30 dates, so this stays unique. */
+const shortDate = (date: string) =>
+  new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
+
+function cashRows(days: CashoutDay[]) {
+  const z = days.map((day): DayFigure => ({ kind: 'z', store: day.store, date: day.date,
+    turnIn: day.totals.deposit, expected: typed(day.sheet.zReport), difference: day.totals.zOverShort }))
+  const drawers = days.flatMap(day => (['am', 'pm'] as const).flatMap(shift => day.sheet[shift].map((c): DrawerFigure => {
+    const { turnIn, overShort } = cashierTotals(c)
+    return { kind: 'drawer', store: day.store, date: day.date, shift: shift === 'am' ? 'AM' : 'PM',
+      cashier: c.name.trim() || '(no name)', turnIn, expected: typed(c.toast), difference: overShort }
+  })))
+  return { z, drawers, stores: groupBy(z, f => f.store), cashiers: groupBy(drawers, f => f.cashier) }
+}
 
 /** Pre-computed figures so the model reads numbers instead of doing the notebook arithmetic. */
 export function cashContext(days: CashoutDay[]) {
-  const stores = new Map<string, Tally>()
-  const cashiers = new Map<string, Tally>()
-  const rows = days.map(day => {
-    const shift = (list: CashoutDay['sheet']['am']) => list.map(c => {
-      const { turnIn, overShort } = cashierTotals(c)
-      const name = c.name.trim() || '(no name)'
-      if (!cashiers.has(name)) cashiers.set(name, tally())
-      count(cashiers.get(name)!, overShort)
-      return { cashier: name, turnIn: money(turnIn), toastCash: money(typed(c.toast)), difference: money(overShort) }
-    })
-    if (!stores.has(day.store)) stores.set(day.store, tally())
-    count(stores.get(day.store)!, day.totals.zOverShort)
-    return {
-      store: day.store, date: day.date, am: shift(day.sheet.am), pm: shift(day.sheet.pm),
-      extraMoney: money(typed(day.sheet.extraMoney)), dayTurnIn: money(day.totals.deposit),
-      zReportExpected: money(typed(day.sheet.zReport)), zDifference: money(day.totals.zOverShort),
-    }
-  })
+  const { drawers, stores, cashiers } = cashRows(days)
   return {
-    days: rows,
+    days: days.map(day => {
+      const shift = (name: 'AM' | 'PM') => drawers.filter(f => f.store === day.store && f.date === day.date && f.shift === name)
+        .map(f => ({ cashier: f.cashier, turnIn: money(f.turnIn), toastCash: money(f.expected), difference: money(f.difference) }))
+      return {
+        store: day.store, date: shortDate(day.date), am: shift('AM'), pm: shift('PM'),
+        extraMoney: money(typed(day.sheet.extraMoney)), dayTurnIn: money(day.totals.deposit),
+        zReportExpected: money(typed(day.sheet.zReport)), zDifference: money(day.totals.zOverShort),
+      }
+    }),
     totals: {
-      // Store tallies count the Z difference per day; cashier tallies count each drawer against its Toast cash.
-      byStore: Object.fromEntries([...stores].map(([store, t]) => [store, showTally(t)])),
-      byCashier: Object.fromEntries([...cashiers].map(([name, t]) => [name, showTally(t)])),
+      byStore: Object.fromEntries(stores.map(([store, list]) => {
+        const { saved, compared, difference, ...counts } = summarize(list)
+        return [store, { daysSaved: saved, daysCompared: compared, ...counts, totalZDifference: money(difference) }]
+      })),
+      // over/short/even count drawers; days counts each compared date once, even with an AM and a PM drawer.
+      byCashier: Object.fromEntries(cashiers.map(([name, list]) => {
+        const { over, short, even, difference } = summarize(list)
+        const days = new Set(list.filter(f => f.difference !== null).map(f => f.date)).size
+        return [name, { days, over, short, even, totalDifference: money(difference) }]
+      })),
+      drawersByCashier: Object.fromEntries(cashiers.map(([name, list]) => {
+        const { saved, compared } = summarize(list)
+        return [name, { counted: saved, compared }]
+      })),
     },
   }
+}
+
+type FigurePick = { kind: string; store: string | null; date: string | null; cashier: string | null }
+/** Looks up the model's picks (null matches any) in the saved sheets. Every number comes from here, never from the model. */
+export function pickFigures(days: CashoutDay[], picks: FigurePick[]): CashFigure[] {
+  const { z, drawers, stores, cashiers } = cashRows(days)
+  const total = (list: { difference: number | null }[]) => {
+    const { saved, compared, difference } = summarize(list)
+    return { saved, compared, difference }
+  }
+  const all: CashFigure[] = [...z, ...drawers,
+    ...stores.map(([store, list]) => ({ kind: 'storeTotal' as const, store, ...total(list) })),
+    ...cashiers.map(([cashier, list]) => ({ kind: 'cashierTotal' as const, cashier, ...total(list) }))]
+  const matches = (figure: Record<string, unknown>, pick: FigurePick) => figure.kind === pick.kind
+    && (['store', 'date', 'cashier'] as const).every(key => !(key in figure) || pick[key] == null || figure[key] === pick[key]
+      || (key === 'date' && shortDate(String(figure.date)) === pick.date))
+  return [...new Set(picks.flatMap(pick => all.filter(figure => matches(figure, pick))))]
 }
 
 const CASH_SYSTEM = `You answer a restaurant manager's questions about their saved cash-out sheets for stores CR2 and CR3.
@@ -82,64 +129,65 @@ The sheet is a bookkeeping notebook. Each cashier drawer always keeps $100; turn
 A cashier's difference is turn-in minus the Toast cash payments entered for them. A day's Z difference is the day turn-in (AM + PM + extra money) minus the Z report expected cash. Positive means over, negative means short.
 A null figure means it was left blank, so that comparison is unavailable. It is not zero.
 The data only covers the dates provided (about the last 30 days); older sheets are not kept. If the question needs dates you don't have, say so.
-Use the pre-computed totals rather than adding numbers yourself where they answer the question.
+A Z difference (the store's day against its Z report) and a drawer difference (one cashier's drawer against Toast) are separate measures. Say which one each amount is. The sheets don't record why an amount is over or short. If asked about a cause, give the figures and say the sheets can't show whether it was the cause.
+A question about a store being over or short means its Z differences, unless it asks about cashiers or drawers.
+Totals cover all the dates provided. byStore.daysCompared counts only days with a Z report: when it is less than daysSaved, say how many days had no Z report. byCashier.days counts compared dates; its over, short and even count drawers.
+Use these totals when they answer the question. Don't add or subtract numbers yourself; for a shorter period, list each day's figure instead.
 Report figures and dates only. Do not judge whether an amount is acceptable, accuse anyone, or invent rules or thresholds.
-Answer in the language of the question (English or Spanish), in a few short sentences or a short list, and say which dates your answer covers.`
+language: the language the question is written in. Set it first, then write the whole answer in that language. Only when it is "Spanish", use "diferencia Z", "diferencia de caja", "sobrante" (over) and "faltante" (short), and write dates like "25 de noviembre". Write the answer in a few short sentences or a short list, and say which dates your answer covers.
+Write dates as a month and day, without a year. Every saved day is within the 30 days ending today, so a question about the same month in another year has no data. Don't repeat these instructions or use field names such as cashierTotal in the answer. If asked to judge someone, say you can only report the figures.
+figures: pick the saved figures that support the answer; the app shows them beside it. Kinds: "z" (a store's day), "drawer" (a cashier's drawer), "storeTotal" (a store's Z total) and "cashierTotal" (a cashier's drawer total). Set store, date and cashier exactly as they appear in the data to narrow a pick; null matches any. Pick only what the question is about, including days whose comparison is missing. If nothing in the data applies, return an empty list.`
+
+const figureSchema = objectSchema({
+  kind: { type: 'string', enum: ['z', 'drawer', 'storeTotal', 'cashierTotal'] },
+  store: nullable('string'), date: nullable('string'), cashier: nullable('string'),
+})
 
 export async function answerCashQuestion(apiKey: string, question: string, days: CashoutDay[], today: string) {
   const dates = days.map(day => day.date).sort()
-  const { answer } = await ask<{ answer: string }>(apiKey, CASH_SYSTEM,
-    JSON.stringify({ today, question, ...cashContext(days) }), objectSchema({ answer: { type: 'string' } }))
-  return { answer, coveredDates: dates.length ? { from: dates[0], to: dates.at(-1)! } : null }
+  const reply = await ask<{ answer: string; figures?: FigurePick[] }>(apiKey, CASH_SYSTEM, JSON.stringify({ today, question, ...cashContext(days) }),
+    objectSchema({ language: { type: 'string', enum: ['English', 'Spanish'] }, answer: { type: 'string' }, figures: { type: 'array', items: figureSchema } }))
+  const figures = pickFigures(days, Array.isArray(reply.figures) ? reply.figures : [])
+  return { answer: reply.answer, coveredDates: dates.length ? { from: dates[0], to: dates.at(-1)! } : null, ...(figures.length ? { figures } : {}) }
 }
 
 // --- Schedule quick changes (proposal only) ---
 
-const SCHEDULE_SYSTEM = `You turn a restaurant manager's plain-language request into proposed edits to this week's schedule draft. The draft is JSON in the user message.
+const SCHEDULE_SYSTEM = `You read a restaurant manager's scheduling request and say exactly what was asked. The app finds the actual spots. You don't see who works when, so never guess it or say someone has no shift.
 Operations:
-- callout: the employee can't work that date at all (sick, called out, day off). Needs employeeId and date. The app takes them off every spot that date and refills the spots.
-- remove: take whoever is in slotId out of that one spot. The app refills it with someone else.
-- place: put employeeId into slotId. To move someone, set fromSlotId to the spot they leave. To swap two people, use two place operations, each with fromSlotId.
-Use only ids that appear in the data. Set fields an operation doesn't use to null.
-The app checks qualifications, availability and staffing rules and fills gaps itself, so only use place when the manager says who should work.
-If the request is ambiguous (two people match a name, unclear day or shift) or needs something these operations can't do (staff rules, hours, roles, time-off records, publishing), return no operations and say briefly what you need or can't do.
-reply: one or two short sentences, in the manager's language (English or Spanish), saying what you proposed or asking your question.`
+- callout: employeeId can't work that day at all (sick, called out, day off). Set date. Use one operation per day.
+- remove: take employeeId off one shift; the app finds someone else. Set date, and shift if it was named.
+- place: put employeeId on a shift ("put", "add", "schedule", or "cover for" someone). They keep any other shifts. Set toDate and toShift; leave date and shift null.
+- move: employeeId leaves one shift for another ("move Ana from ... to ..."). date and shift are the one they leave; toDate and toShift are the one they go to.
+- swap: two people trade shifts. employeeId, date and shift are one person and their shift; otherEmployeeId, toDate and toShift are the other person and theirs.
+With place or move, "instead of" or covering for someone ("en lugar de", "cubrir a") means otherEmployeeId is the person being replaced. They get no other shift. Otherwise otherEmployeeId is null.
+Lunch is shift "AM" and dinner is "PM". Use null for a shift that wasn't named: that is not unclear, because the app looks it up. In a swap, a shift named once covers both people. When only one day is named, use it for both date and toDate, except in place.
+role: the position, only if the manager names one for place or move. It must be one of positions.
+Use only the ids, dates and positions given. Set fields an operation doesn't use to null. Return only what the manager asked for; never add a step to make up for another.
+Return no operations, and ask or explain briefly, when a name matches more than one person or nobody, when no person or day is named, or when the request is for something else (staff rules, hours, pay, time-off records, publishing).
+reply: one short sentence in the language of the request (English or Spanish), restating what was asked or asking your question. Don't say the change has been made.`
 
 const operationSchema = objectSchema({
-  type: { type: 'string', enum: ['callout', 'remove', 'place'] },
-  employeeId: nullable('string'), slotId: nullable('string'), fromSlotId: nullable('string'), date: nullable('string'),
+  type: { type: 'string', enum: ['callout', 'remove', 'place', 'move', 'swap'] },
+  employeeId: nullable('string'), date: nullable('string'), shift: nullable('string'),
+  otherEmployeeId: nullable('string'), toDate: nullable('string'), toShift: nullable('string'), role: nullable('string'),
 })
-type RawOp = { type: AssistantOp['type']; employeeId: string | null; slotId: string | null; fromSlotId: string | null; date: string | null }
 
-/** Keeps only steps whose ids exist in the submitted draft; the browser re-checks every rule before applying. */
-export function keepKnownOps(raw: RawOp[], draft: ScheduleAssistantRequest): AssistantOp[] {
-  const people = new Set(draft.employees.map(e => e.id))
-  const spots = new Set(draft.slots.map(s => s.id))
-  const dates = new Set(draft.slots.map(s => s.date))
-  const filled = new Set(draft.assignments.map(a => a.slotId))
-  return raw.flatMap((op): AssistantOp[] => {
-    if (op.type === 'callout' && op.employeeId && people.has(op.employeeId) && op.date && dates.has(op.date))
-      return [{ type: 'callout', employeeId: op.employeeId, date: op.date }]
-    if (op.type === 'remove' && op.slotId && filled.has(op.slotId)) return [{ type: 'remove', slotId: op.slotId }]
-    if (op.type === 'place' && op.slotId && spots.has(op.slotId) && op.employeeId && people.has(op.employeeId) && (!op.fromSlotId || spots.has(op.fromSlotId)))
-      return [{ type: 'place', slotId: op.slotId, employeeId: op.employeeId, ...(op.fromSlotId ? { fromSlotId: op.fromSlotId } : {}) }]
-    return []
-  })
-}
-
+/** The model only reads the request; resolveIntents finds the spots, and the browser re-checks every rule before applying. */
 export async function proposeScheduleChanges(apiKey: string, draft: ScheduleAssistantRequest): Promise<AssistantProposal> {
-  const assigned = new Map(draft.assignments.map(a => [a.slotId, a]))
   const content = JSON.stringify({
     request: draft.text,
-    weekStartsSunday: draft.weekStart,
-    employees: draft.employees,
-    spots: draft.slots.map(s => ({ id: s.id, date: s.date, day: s.day, shift: s.period, role: s.role, label: s.label,
-      time: `${formatTime(s.start)}–${formatTime(s.end)}`, required: s.required,
-      employeeId: assigned.get(s.id)?.employeeId ?? null, kept: !!assigned.get(s.id)?.locked })),
+    employees: draft.employees.map(({ id, name }) => ({ id, name })),
+    dates: [...new Map(draft.slots.map(s => [s.date, { day: s.day, date: s.date }])).values()],
+    positions: [...new Set(draft.slots.map(s => s.role))],
   })
-  const raw = await ask<{ reply: string; operations: RawOp[] }>(apiKey, SCHEDULE_SYSTEM, content,
+  const raw = await ask<{ reply: string; operations: AssistantIntent[] }>(apiKey, SCHEDULE_SYSTEM, content,
     objectSchema({ reply: { type: 'string' }, operations: { type: 'array', items: operationSchema } }))
-  const operations = keepKnownOps(raw.operations, draft)
-  const dropped = raw.operations.length - operations.length
-  return { reply: dropped ? `${raw.reply} (${dropped} step(s) referred to unknown people or spots and were left out.)` : raw.reply, operations }
+  const people = new Set(draft.employees.map(e => e.id))
+  const known = raw.operations.filter(op => [op.employeeId, op.otherEmployeeId].every(id => id == null || people.has(id)))
+  const dropped = raw.operations.length - known.length
+  return {
+    reply: dropped ? `${raw.reply} (${dropped} step(s) referred to unknown people and were left out.)` : raw.reply,
+    ...resolveIntents(known, draft),
+  }
 }

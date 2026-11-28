@@ -14,6 +14,11 @@
 .answer { border-left: 4px solid var(--cr-accent-ink); background: var(--cr-accent-wash); padding: 4px 16px; }
 .answer p { white-space: pre-wrap; }
 .covered { color: var(--cr-muted); }
+.ask h3 { font-weight: 600; margin: 16px 0 8px; }
+.figures li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; padding: 12px 0; border-bottom: 1px solid var(--cr-line); }
+.figures li > span { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.figures .covered { display: block; }
+.figures strong { margin-left: auto; text-align: right; font-variant-numeric: tabular-nums; }
 .table { overflow-x: auto; margin-bottom: 24px; }
 .table table { min-width: 620px; width: 100%; text-align: left; background: white; border: 1px solid var(--cr-control); }
 .table th, .table td { padding: 12px; border-bottom: 1px solid var(--cr-line); }
