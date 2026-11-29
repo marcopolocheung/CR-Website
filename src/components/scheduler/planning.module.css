@@ -77,7 +77,7 @@
 .planning .open.optional .person { color: #8b6415; border-color: #8b6415; }
 .panel { display: flex; flex-direction: column; gap: 16px; padding: 12px 20px 20px; background: white; border: 1px solid var(--cr-line); box-shadow: 2px 3px #ddd; min-width: 0; }
 /* Opens from the bottom and stops below the page's tabs and week controls. */
-aside.panel { position: fixed; z-index: 25; right: 24px; bottom: 12px; width: 330px; max-width: calc(100vw - 16px); max-height: max(320px, calc(100dvh - 330px)); overflow-y: auto; border-color: var(--cr-black); box-shadow: 0 8px 30px #0005; }
+aside.panel { position: fixed; z-index: 25; right: 24px; bottom: 92px; width: 330px; max-width: calc(100vw - 16px); max-height: max(300px, calc(100dvh - 410px)); overflow-y: auto; border-color: var(--cr-black); box-shadow: 0 8px 30px #0005; }
 aside.panel[hidden] { display: none; }
 @media(min-width: 1000px) { aside.panelLeft { right: auto; left: 200px; } }
 .panelBar { position: sticky; top: -12px; z-index: 1; display: flex; justify-content: space-between; gap: 8px; margin: -12px -20px 0; padding: 12px 20px; background: white; border-bottom: 1px solid var(--cr-line); }

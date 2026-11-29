@@ -14,6 +14,7 @@ import { MovingNavigation } from './ui/MovingNavigation'
 import { Button } from './ui/controls'
 import type { IconName } from './ui/Icon'
 import type { TranslationKey } from '@/lib/internal-tools/i18n'
+import AssistantChat from './AssistantChat'
 import styles from './shell.module.css'
 
 const destinations = [
@@ -109,6 +110,8 @@ export default function InternalShell({ children, themeClassName }: { children: 
       </aside>
       <div id="internal-workspace" tabIndex={-1} className={styles.content}>{children}</div>
     </div>
+    {/* Remounts when access changes, so locking clears the chat. */}
+    {session.token && <div className={`${themeClassName} ${styles.assistant}`} data-assistant-layer><AssistantChat key={session.generation} token={session.token} onDenied={session.expire} /></div>}
     <div className={themeClassName}>
       <dialog ref={dialog} className={styles.help} aria-labelledby="internal-help-title"
         onCancel={event => { event.preventDefault(); setHelp(false) }}>

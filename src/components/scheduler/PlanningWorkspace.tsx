@@ -11,7 +11,6 @@ import { MonthStrip } from './SchedulePanels'
 import { Icon } from '@/components/internal/ui/Icon'
 import { scheduleVariants, type ScheduleVariant } from './helpers'
 import { planningDate } from './planning-format'
-import { employeeColorsFor } from './employee-colors'
 import RoleBadge from './RoleBadge'
 import { DayHoursControl } from './SpecialHours'
 import css from './planning.module.css'
@@ -49,9 +48,7 @@ export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy,
   const find = (id:string) => workspaceRef.current?.querySelector<HTMLElement>(`#${CSS.escape(id)}`) ?? null
   const text = useSchedulerText()
   const t = (key: string, params?: Record<string, string | number>) => translate(locale, key, params)
-  const colorRegistry = useRef(new Map<string, string>())
-  colorRegistry.current = employeeColorsFor(p.allEmployees.map(employee => employee.id), colorRegistry.current)
-  const personStyle = (id: string): CSSProperties => ({ '--employee-color': colorRegistry.current.get(id) ?? '#525252' } as CSSProperties)
+  const personStyle = (id: string): CSSProperties => ({ '--employee-color': p.employeeColors.get(id) ?? '#525252' } as CSSProperties)
   const [selected, setSelected] = useState<string | null>(null)
   const [personId, setPersonId] = useState<string | null>(null)
   const [menu, setMenu] = useState<string | null>(null)
@@ -209,7 +206,7 @@ export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy,
           </section>)}
         </div></div>
       </section>
-      <aside ref={panelRef} tabIndex={-1} hidden={!panelOpen} style={movable.style} aria-label={t('planning.editPerson')}
+      <aside ref={panelRef} tabIndex={-1} data-floating-panel hidden={!panelOpen} style={movable.style} aria-label={t('planning.editPerson')}
         className={`${css.panel} ${LATE_DAYS.includes((person ? day : slot?.day) ?? DAYS[0]) ? css.panelLeft : ''}`}
         onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); closePanel() } }}>
         <div className={css.panelBar}>

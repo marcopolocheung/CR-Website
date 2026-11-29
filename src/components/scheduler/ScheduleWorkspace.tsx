@@ -29,6 +29,8 @@ import type { Locale } from '@/lib/internal-tools/contracts'
 import type { PublishedDayHours, SpecialHoursData } from '@/lib/scheduler/special-hours'
 
 export type ScheduleWorkspaceProps = {
+  /** Shared with the chat, so each person has one color everywhere. */
+  employeeColors: ReadonlyMap<string, string>
   hoursDays:SpecialHoursData[]
   publishedHours:PublishedDayHours[]
   hoursPending:string[]

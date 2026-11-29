@@ -1,5 +1,6 @@
 import { cashierTotals, formatCents, toCents } from '../../src/lib/cashout'
-import { resolveIntents, type AssistantIntent, type AssistantProposal, type ScheduleAssistantRequest } from '../../src/lib/scheduler/assistant'
+import { resolveIntents, resolveLookup, type AssistantIntent, type AssistantProposal, type ScheduleAssistantRequest, type ScheduleDraft } from '../../src/lib/scheduler/assistant'
+import type { ChatPart, ChatRequest } from '../../src/lib/assistant-chat'
 import type { CashFigure } from '../../src/lib/assistant-client'
 import type { CashoutDay } from './index'
 
@@ -157,8 +158,8 @@ export async function answerCashQuestion(ai: WorkersAi, question: string, days: 
 
 // --- Schedule quick changes (proposal only) ---
 
-const SCHEDULE_SYSTEM = `You read a restaurant manager's scheduling request and say exactly what was asked. The app finds the actual spots. You don't see who works when, so never guess it or say someone has no shift.
-Operations:
+// Shared with the chat, so both read schedule changes the same way.
+const SCHEDULE_RULES = `Operations:
 - callout: employeeId can't work that day at all (sick, called out, day off). Set date. Use one operation per day.
 - remove: take employeeId off one shift; the app finds someone else. Set date, and shift if it was named.
 - place: put employeeId on a shift ("put", "add", "schedule", or "cover for" someone). They keep any other shifts. Set toDate and toShift; leave date and shift null.
@@ -167,7 +168,10 @@ Operations:
 With place or move, "instead of" or covering for someone ("en lugar de", "cubrir a") means otherEmployeeId is the person being replaced. They get no other shift. Otherwise otherEmployeeId is null.
 Lunch is shift "AM" and dinner is "PM". Use null for a shift that wasn't named: that is not unclear, because the app looks it up. In a swap, a shift named once covers both people. When only one day is named, use it for both date and toDate, except in place.
 role: the position, only if the manager names one for place or move. It must be one of positions.
-Use only the ids, dates and positions given. Set fields an operation doesn't use to null. Return only what the manager asked for; never add a step to make up for another.
+Use only the ids, dates and positions given. Set fields an operation doesn't use to null. Return only what the manager asked for; never add a step to make up for another.`
+
+const SCHEDULE_SYSTEM = `You read a restaurant manager's scheduling request and say exactly what was asked. The app finds the actual spots. You don't see who works when, so never guess it or say someone has no shift.
+${SCHEDULE_RULES}
 Return no operations, and ask or explain briefly, when a name matches more than one person or nobody, when no person or day is named, or when the request is for something else (staff rules, hours, pay, time-off records, publishing).
 reply: one short sentence in the language of the request (English or Spanish), restating what was asked or asking your question. Don't say the change has been made.`
 
@@ -177,14 +181,18 @@ const operationSchema = objectSchema({
   otherEmployeeId: nullable('string'), toDate: nullable('string'), toShift: nullable('string'), role: nullable('string'),
 })
 
+/** Names, dates and positions only. The model never sees who works which spot. */
+function scheduleContext(draft: ScheduleDraft | null) {
+  return {
+    employees: draft?.employees.map(({ id, name }) => ({ id, name })) ?? [],
+    dates: [...new Map(draft?.slots.map(s => [s.date, { day: s.day, date: s.date }])).values()],
+    positions: [...new Set(draft?.slots.map(s => s.role))],
+  }
+}
+
 /** The model only reads the request; resolveIntents finds the spots, and the browser re-checks every rule before applying. */
 export async function proposeScheduleChanges(ai: WorkersAi, draft: ScheduleAssistantRequest): Promise<AssistantProposal> {
-  const content = JSON.stringify({
-    request: draft.text,
-    employees: draft.employees.map(({ id, name }) => ({ id, name })),
-    dates: [...new Map(draft.slots.map(s => [s.date, { day: s.day, date: s.date }])).values()],
-    positions: [...new Set(draft.slots.map(s => s.role))],
-  })
+  const content = JSON.stringify({ request: draft.text, ...scheduleContext(draft) })
   const raw = await ask<{ reply: string; operations: AssistantIntent[] }>(ai, SCHEDULE_SYSTEM, content,
     objectSchema({ reply: { type: 'string' }, operations: { type: 'array', items: operationSchema } }))
   if (typeof raw?.reply !== 'string' || !Array.isArray(raw.operations) || raw.operations.some(op => !op || typeof op !== 'object')) throw new Error('assistant_format')
@@ -195,4 +203,85 @@ export async function proposeScheduleChanges(ai: WorkersAi, draft: ScheduleAssis
     reply: dropped ? `${raw.reply} (${dropped} step(s) referred to unknown people and were left out.)` : raw.reply,
     ...resolveIntents(known, draft),
   }
+}
+
+// --- One chat for the schedule and cash ---
+
+const CHAT_SYSTEM = `You read a restaurant manager's chat message and say exactly what it asks for. One message can ask for several things. The app finds the spots, hours and cash records. You don't see who works when or any cash records, so never guess them or say someone has no shift.
+message is the new message. recent is the conversation before it, oldest first. Use recent only to understand message. A short reply such as "PM" completes the request the assistant just asked about. "What about CR2?" or "And Sunday?" asks the last question again with that change. Never repeat an earlier change unless message asks for it again.
+
+operations: schedule changes that message asks for, including call-outs. Otherwise [].
+${SCHEDULE_RULES}
+Return no operations when a name matches more than one person or nobody, or when no person or day is named.
+
+lookups: questions about who works or what hours someone works, such as "Who's working Saturday?" or "What time does Ana work?". Use one lookup for each person and day. Set employeeId only when someone is named, date only when a day is named and shift only when one is named; otherwise null. date must come from dates. A question is never an operation. Otherwise [].
+
+cashQuestion: what message asks about cash for stores CR2 and CR3: drawers, cashiers' cash, deposits, turn-in, Z reports, or being over or short. Write it as one complete question in the language of message, keeping everything from the last question that message doesn't change. For example, after "How much did CR2 turn in on Nov 3?", "And CR3?" becomes "How much did CR3 turn in on Nov 3?". Leave out anything about the schedule. Don't answer it. Otherwise null.
+cashDate: when cashQuestion is about one day, that day's date, copied exactly from cashDates. A weekday, "today" or "yesterday" means its newest date there. If message only follows up on the last cash question, use that question's date. Otherwise null.
+
+aboutSchedule: true when message is about the schedule, including who works or their hours, even if you can't tell the person or day.
+reply: one short sentence in the language of message (English or Spanish). For operations, restate what was asked. Otherwise ask for what's missing, or say you can help with schedule changes, who's working and saved cash days. Don't answer cash questions or say a change has been made.`
+
+const lookupSchema = objectSchema({ employeeId: nullable('string'), date: nullable('string'), shift: nullable('string') })
+const chatSchema = objectSchema({
+  operations: { type: 'array', items: operationSchema }, lookups: { type: 'array', items: lookupSchema },
+  cashQuestion: nullable('string'), cashDate: nullable('string'), aboutSchedule: { type: 'boolean' }, reply: { type: 'string' },
+})
+type ChatReading = { operations: AssistantIntent[]; lookups: { employeeId: string | null; date: string | null; shift: string | null }[]; cashQuestion?: string | null; cashDate?: string | null; aboutSchedule?: boolean; reply: string }
+
+/** The last 14 dates, newest first, so the model looks up "Friday" instead of working it out. */
+function recentDates(today: string) {
+  return Array.from({ length: 14 }, (_, back) => {
+    const date = new Date(Date.parse(`${today}T00:00:00Z`) - back * 86_400_000).toISOString().slice(0, 10)
+    return { day: new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }), date: shortDate(date) }
+  })
+}
+
+function scheduleParts(reading: ChatReading, draft: ScheduleDraft | null): ChatPart[] {
+  const { operations, lookups } = reading
+  if (!draft) return reading.aboutSchedule || operations.length || lookups.length ? [{ kind: 'openStation' }] : []
+  const people = new Set(draft.employees.map(e => e.id))
+  const known = (id: string | null | undefined) => id == null || people.has(id)
+  // Suggesting only part of a request could leave the schedule wrong, so one unknown person means asking instead.
+  if (operations.some(op => !known(op.employeeId) || !known(op.otherEmployeeId)) || lookups.some(l => !known(l.employeeId))) {
+    return [{ kind: 'question', question: { code: 'unclear' } }]
+  }
+  const parts: ChatPart[] = []
+  if (operations.length) {
+    const { operations: steps, question } = resolveIntents(operations, draft)
+    parts.push(question ? { kind: 'question', question } : { kind: 'schedule', reply: reading.reply, operations: steps })
+  }
+  for (const lookup of lookups) {
+    const found = resolveLookup({ employeeId: lookup.employeeId ?? null, date: lookup.date ?? null, shift: lookup.shift ?? null }, draft)
+    parts.push('question' in found ? { kind: 'question', ...found } : { kind: 'shifts', ...found })
+  }
+  return parts
+}
+
+/**
+ * The first call only reads the message. Cash records are loaded and sent only for a cash question, in a second call
+ * that gets the rewritten question and no conversation or staff list.
+ */
+export async function answerChat(ai: WorkersAi, { text, to, history, draft }: ChatRequest, loadCash: () => Promise<CashoutDay[]>): Promise<ChatPart[]> {
+  const cashDates = recentDates(to)
+  const reading = await ask<ChatReading>(ai, CHAT_SYSTEM,
+    JSON.stringify({ message: text, recent: history, today: cashDates[0], ...scheduleContext(draft), cashDates }), chatSchema)
+  const objects = (list: unknown) => Array.isArray(list) && list.every(item => item && typeof item === 'object')
+  if (typeof reading?.reply !== 'string' || !objects(reading.operations) || !objects(reading.lookups)) throw new Error('assistant_format')
+
+  const parts = scheduleParts(reading, draft)
+  if (typeof reading.cashQuestion === 'string' && reading.cashQuestion.trim()) {
+    try {
+      const asked = reading.cashQuestion.trim().slice(0, 1000)
+      // The second call has no conversation or weekdays, so code adds the date. It must be one the model was given.
+      const date = cashDates.find(d => d.date === reading.cashDate)?.date
+      const question = date && !new RegExp(`\\b${date}\\b`).test(asked) ? `${asked} (${date})` : asked
+      parts.push({ kind: 'cash', ...await answerCashQuestion(ai, question, await loadCash(), to) })
+    } catch (error) {
+      // Keep the schedule answer if only the cash part fails.
+      if (!parts.length) throw error
+      parts.push({ kind: 'failed', error: assistantErrorCode(error) })
+    }
+  }
+  return parts.length ? parts : [{ kind: 'text', text: reading.reply }]
 }
