@@ -132,6 +132,23 @@ test('cash totals count only compared days, one date once, and keep missing comp
   })
 })
 
+test('code lists the days with a Z difference, leaving out $0.00 days and days with no Z report', async () => {
+  const env = mockEnv()
+  const save = (store: string, date: string, zReport: string) => env.data.set(`cashout:${store}:${date}`, JSON.stringify({ v: 1, store, date,
+    ...validateCashoutBody({ sheet: { am: [{ name: 'Lee', counts: counts(300), toast: '' }], pm: [], zReport } })!, updatedAt: `${date}T23:00:00.000Z` }))
+  // Each day's turn-in is $200.00. They're saved out of order.
+  save('CR3', '2026-11-26', '205'); save('CR3', '2026-11-20', '190.50'); save('CR3', '2026-11-24', '200'); save('CR3', '2026-11-25', '')
+  save('CR2', '2026-11-24', '200'); save('CR2', '2026-11-25', '')
+  await withWorkersAI({ answer: 'ok', figures: [] }, async sent => {
+    assert.equal((await ask(env)).status, 200)
+    const { totals } = JSON.parse((sent[0] as { messages: { content: string }[] }).messages[1].content)
+    assert.deepEqual(totals.zDifferenceDays, {
+      CR3: [{ date: 'Nov 20', difference: '$9.50' }, { date: 'Nov 26', difference: '-$5.00' }],
+      CR2: [],
+    })
+  })
+})
+
 test('cash figures come from the saved sheets for the records the model picks', async () => {
   const env = mockEnv()
   saveCashDays(env)
