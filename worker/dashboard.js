@@ -20789,8 +20789,7 @@ __name(minutes, "minutes");
 // ../src/lib/scheduler/assistant.ts
 var id = external_exports.string().min(1).max(128);
 var date5 = external_exports.string().refine((value) => businessDate(value) !== null);
-var scheduleAssistantRequestSchema = external_exports.object({
-  text: external_exports.string().trim().min(1).max(500),
+var scheduleDraftSchema = external_exports.object({
   weekStart: date5,
   employees: external_exports.array(external_exports.object({ id, name: external_exports.string().min(1).max(120), roles: external_exports.array(external_exports.string().max(40)).max(40), active: external_exports.boolean() })).max(100),
   slots: external_exports.array(external_exports.object({
@@ -20806,6 +20805,7 @@ var scheduleAssistantRequestSchema = external_exports.object({
   })).max(200),
   assignments: external_exports.array(external_exports.object({ slotId: id, employeeId: id, locked: external_exports.boolean().optional() })).max(200)
 });
+var scheduleAssistantRequestSchema = scheduleDraftSchema.extend({ text: external_exports.string().trim().min(1).max(500) });
 var NeedsAnswer = class extends Error {
   constructor(question) {
     super(question.code);
@@ -20867,6 +20867,14 @@ function resolveIntents(intents, draft) {
   }
 }
 __name(resolveIntents, "resolveIntents");
+function resolveLookup({ employeeId, date: date6, shift }, draft) {
+  if (date6 ? !draft.slots.some((s) => s.date === date6) : !employeeId) return { question: { code: "needDay" } };
+  if (shift && !PERIODS.some((p) => p === shift)) return { question: { code: "unclear" } };
+  const theirs = new Set(draft.assignments.filter((a) => a.employeeId === employeeId).map((a) => a.slotId));
+  const found = draft.slots.filter((s) => (!date6 || s.date === date6) && (!shift || s.period === shift) && (!employeeId || theirs.has(s.id))).sort((a, b) => (a.date ?? "").localeCompare(b.date ?? "") || a.start - b.start);
+  return { ...employeeId ? { employeeId } : {}, ...date6 ? { date: date6 } : {}, ...shift ? { shift } : {}, slotIds: found.map((s) => s.id) };
+}
+__name(resolveLookup, "resolveLookup");
 
 // src/assistant.ts
 var ASSISTANT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
@@ -21026,8 +21034,7 @@ async function answerCashQuestion(ai, question, days, today) {
   return { answer: reply.answer, coveredDates: dates.length ? { from: dates[0], to: dates.at(-1) } : null, ...figures.length ? { figures } : {} };
 }
 __name(answerCashQuestion, "answerCashQuestion");
-var SCHEDULE_SYSTEM = `You read a restaurant manager's scheduling request and say exactly what was asked. The app finds the actual spots. You don't see who works when, so never guess it or say someone has no shift.
-Operations:
+var SCHEDULE_RULES = `Operations:
 - callout: employeeId can't work that day at all (sick, called out, day off). Set date. Use one operation per day.
 - remove: take employeeId off one shift; the app finds someone else. Set date, and shift if it was named.
 - place: put employeeId on a shift ("put", "add", "schedule", or "cover for" someone). They keep any other shifts. Set toDate and toShift; leave date and shift null.
@@ -21036,7 +21043,9 @@ Operations:
 With place or move, "instead of" or covering for someone ("en lugar de", "cubrir a") means otherEmployeeId is the person being replaced. They get no other shift. Otherwise otherEmployeeId is null.
 Lunch is shift "AM" and dinner is "PM". Use null for a shift that wasn't named: that is not unclear, because the app looks it up. In a swap, a shift named once covers both people. When only one day is named, use it for both date and toDate, except in place.
 role: the position, only if the manager names one for place or move. It must be one of positions.
-Use only the ids, dates and positions given. Set fields an operation doesn't use to null. Return only what the manager asked for; never add a step to make up for another.
+Use only the ids, dates and positions given. Set fields an operation doesn't use to null. Return only what the manager asked for; never add a step to make up for another.`;
+var SCHEDULE_SYSTEM = `You read a restaurant manager's scheduling request and say exactly what was asked. The app finds the actual spots. You don't see who works when, so never guess it or say someone has no shift.
+${SCHEDULE_RULES}
 Return no operations, and ask or explain briefly, when a name matches more than one person or nobody, when no person or day is named, or when the request is for something else (staff rules, hours, pay, time-off records, publishing).
 reply: one short sentence in the language of the request (English or Spanish), restating what was asked or asking your question. Don't say the change has been made.`;
 var operationSchema = objectSchema({
@@ -21049,13 +21058,16 @@ var operationSchema = objectSchema({
   toShift: nullable2("string"),
   role: nullable2("string")
 });
+function scheduleContext(draft) {
+  return {
+    employees: draft?.employees.map(({ id: id2, name }) => ({ id: id2, name })) ?? [],
+    dates: [...new Map(draft?.slots.map((s) => [s.date, { day: s.day, date: s.date }])).values()],
+    positions: [...new Set(draft?.slots.map((s) => s.role))]
+  };
+}
+__name(scheduleContext, "scheduleContext");
 async function proposeScheduleChanges(ai, draft) {
-  const content = JSON.stringify({
-    request: draft.text,
-    employees: draft.employees.map(({ id: id2, name }) => ({ id: id2, name })),
-    dates: [...new Map(draft.slots.map((s) => [s.date, { day: s.day, date: s.date }])).values()],
-    positions: [...new Set(draft.slots.map((s) => s.role))]
-  });
+  const content = JSON.stringify({ request: draft.text, ...scheduleContext(draft) });
   const raw = await ask(
     ai,
     SCHEDULE_SYSTEM,
@@ -21072,6 +21084,91 @@ async function proposeScheduleChanges(ai, draft) {
   };
 }
 __name(proposeScheduleChanges, "proposeScheduleChanges");
+var CHAT_SYSTEM = `You read a restaurant manager's chat message and say exactly what it asks for. One message can ask for several things. The app finds the spots, hours and cash records. You don't see who works when or any cash records, so never guess them or say someone has no shift.
+message is the new message. recent is the conversation before it, oldest first. Use recent only to understand message. A short reply such as "PM" completes the request the assistant just asked about. "What about CR2?" or "And Sunday?" asks the last question again with that change. Never repeat an earlier change unless message asks for it again.
+
+operations: schedule changes that message asks for, including call-outs. Otherwise [].
+${SCHEDULE_RULES}
+Return no operations when a name matches more than one person or nobody, or when no person or day is named.
+
+lookups: questions about who works or what hours someone works, such as "Who's working Saturday?" or "What time does Ana work?". Use one lookup for each person and day. Set employeeId only when someone is named, date only when a day is named and shift only when one is named; otherwise null. date must come from dates. A question is never an operation. Otherwise [].
+
+cashQuestion: what message asks about cash for stores CR2 and CR3: drawers, cashiers' cash, deposits, turn-in, Z reports, or being over or short. Write it as one complete question in the language of message, keeping everything from the last question that message doesn't change. For example, after "How much did CR2 turn in on Nov 3?", "And CR3?" becomes "How much did CR3 turn in on Nov 3?". Leave out anything about the schedule. Don't answer it. Otherwise null.
+cashDate: when cashQuestion is about one day, that day's date, copied exactly from cashDates. A weekday, "today" or "yesterday" means its newest date there. If message only follows up on the last cash question, use that question's date. Otherwise null.
+
+aboutSchedule: true when message is about the schedule, including who works or their hours, even if you can't tell the person or day.
+reply: one short sentence in the language of message (English or Spanish). For operations, restate what was asked. Otherwise ask for what's missing, or say you can help with schedule changes, who's working and saved cash days. Don't answer cash questions or say a change has been made.`;
+var lookupSchema = objectSchema({ employeeId: nullable2("string"), date: nullable2("string"), shift: nullable2("string") });
+var chatSchema = objectSchema({
+  operations: { type: "array", items: operationSchema },
+  lookups: { type: "array", items: lookupSchema },
+  cashQuestion: nullable2("string"),
+  cashDate: nullable2("string"),
+  aboutSchedule: { type: "boolean" },
+  reply: { type: "string" }
+});
+function recentDates(today) {
+  return Array.from({ length: 14 }, (_, back) => {
+    const date6 = new Date(Date.parse(`${today}T00:00:00Z`) - back * 864e5).toISOString().slice(0, 10);
+    return { day: (/* @__PURE__ */ new Date(`${date6}T00:00:00Z`)).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" }), date: shortDate(date6) };
+  });
+}
+__name(recentDates, "recentDates");
+function scheduleParts(reading, draft) {
+  const { operations, lookups } = reading;
+  if (!draft) return reading.aboutSchedule || operations.length || lookups.length ? [{ kind: "openStation" }] : [];
+  const people = new Set(draft.employees.map((e) => e.id));
+  const known = /* @__PURE__ */ __name((id2) => id2 == null || people.has(id2), "known");
+  if (operations.some((op) => !known(op.employeeId) || !known(op.otherEmployeeId)) || lookups.some((l) => !known(l.employeeId))) {
+    return [{ kind: "question", question: { code: "unclear" } }];
+  }
+  const parts2 = [];
+  if (operations.length) {
+    const { operations: steps, question } = resolveIntents(operations, draft);
+    parts2.push(question ? { kind: "question", question } : { kind: "schedule", reply: reading.reply, operations: steps });
+  }
+  for (const lookup of lookups) {
+    const found = resolveLookup({ employeeId: lookup.employeeId ?? null, date: lookup.date ?? null, shift: lookup.shift ?? null }, draft);
+    parts2.push("question" in found ? { kind: "question", ...found } : { kind: "shifts", ...found });
+  }
+  return parts2;
+}
+__name(scheduleParts, "scheduleParts");
+async function answerChat(ai, { text: text4, to, history, draft }, loadCash) {
+  const cashDates = recentDates(to);
+  const reading = await ask(
+    ai,
+    CHAT_SYSTEM,
+    JSON.stringify({ message: text4, recent: history, today: cashDates[0], ...scheduleContext(draft), cashDates }),
+    chatSchema
+  );
+  const objects = /* @__PURE__ */ __name((list) => Array.isArray(list) && list.every((item) => item && typeof item === "object"), "objects");
+  if (typeof reading?.reply !== "string" || !objects(reading.operations) || !objects(reading.lookups)) throw new Error("assistant_format");
+  const parts2 = scheduleParts(reading, draft);
+  if (typeof reading.cashQuestion === "string" && reading.cashQuestion.trim()) {
+    try {
+      const asked = reading.cashQuestion.trim().slice(0, 1e3);
+      const date6 = cashDates.find((d) => d.date === reading.cashDate)?.date;
+      const question = date6 && !new RegExp(`\\b${date6}\\b`).test(asked) ? `${asked} (${date6})` : asked;
+      parts2.push({ kind: "cash", ...await answerCashQuestion(ai, question, await loadCash(), to) });
+    } catch (error62) {
+      if (!parts2.length) throw error62;
+      parts2.push({ kind: "failed", error: assistantErrorCode(error62) });
+    }
+  }
+  return parts2.length ? parts2 : [{ kind: "text", text: reading.reply }];
+}
+__name(answerChat, "answerChat");
+
+// ../src/lib/assistant-chat.ts
+var CHAT_HISTORY_LIMIT = 6;
+var CHAT_HISTORY_CHARS = 600;
+var chatRequestSchema = external_exports.object({
+  text: external_exports.string().trim().min(1).max(500),
+  to: external_exports.string().refine((value) => businessDate(value) !== null),
+  history: external_exports.array(external_exports.object({ from: external_exports.enum(["manager", "assistant"]), text: external_exports.string().min(1).max(CHAT_HISTORY_CHARS) })).max(CHAT_HISTORY_LIMIT),
+  draft: scheduleDraftSchema.nullable()
+});
 
 // ../src/lib/scheduler/data.ts
 var seedTemplate = Object.fromEntries(
@@ -21596,8 +21693,6 @@ __name(isWorkbookOutput, "isWorkbookOutput");
 // ../src/lib/internal-tools/i18n/scheduler-screen.ts
 var schedulerScreenEnglish = {
   "schedulerScreen.StaffRules": "Staff & rules",
-  "schedulerScreen.SetWhoCanWorkTheirAvailabilityAndTheirWeeklyLimits": "Set who can work, their availability, and their weekly limits.",
-  "schedulerScreen.SwitchViewsAnytimeYourEditsStayHereUntilYouLeaveThePage": "Switch views anytime; your edits stay here until you leave the page.",
   "schedulerScreen.SaveChanges": "Save changes",
   "schedulerScreen.Undo": "Undo",
   "schedulerScreen.BackToSchedule": "Back to schedule",
@@ -21627,11 +21722,9 @@ var schedulerScreenEnglish = {
   "schedulerScreen.Working": "working,",
   "schedulerScreen.OffTheList": "off the list",
   "schedulerScreen.SearchStaff": "Search staff",
-  "schedulerScreen.EveryoneOnTheList": "Everyone on the list (",
   "schedulerScreen.OffTheListb1b2b": "Off the list",
   "schedulerScreen.Working3b4df": "Working",
   "schedulerScreen.ShiftRules": "Shift rules",
-  "schedulerScreen.ChangeThePositionsAndTimesNeededForTheSelectedWeek": "Change the positions and times needed for the selected week.",
   "schedulerScreen.Only": "only",
   "schedulerScreen.Am": "AM",
   "schedulerScreen.Pm": "PM",
@@ -21717,8 +21810,6 @@ var schedulerScreenEnglish = {
   "schedulerScreen.UseProposal": "Use proposal",
   "schedulerScreen.DismissProposal": "Dismiss proposal",
   "schedulerScreen.SeeWorkLog": "See work log",
-  "schedulerScreen.CrewChangesApplyToEveryWeekShiftRulesApplyToTheSelectedWeek": "Crew changes apply to every week. Shift rules apply to the selected week.",
-  "schedulerScreen.StaffAndShiftRulesApplyToTheSelectedWeekOnly": "Staff and shift rules apply to the selected week only.",
   "schedulerScreen.FixTheShiftRulesBelowBeforeSaving": "Fix the shift rules below before saving.",
   "schedulerScreen.AlreadyUsingTheSavedStaffList": "Already using the saved staff list.",
   "schedulerScreen.ReplaceThisWeekSStaffListWithTheStationSSavedListYouCanUndoThenSaveToK": "Replace this week\u2019s staff list with the station\u2019s saved list. You can undo, then save to keep it.",
@@ -21729,7 +21820,6 @@ var schedulerScreenEnglish = {
   "schedulerScreen.SaveOrUndoYourUnsavedEditsFirst": "Save or undo your unsaved edits first.",
   "schedulerScreen.BringBackTheCrewAsItWasBeforeTheLastSave": "Bring back the crew as it was before the last save.",
   "schedulerScreen.NoSavedCrewChangeToUndo": "No saved crew change to undo.",
-  "schedulerScreen.CloseEmployeeForm": "Close employee form",
   "schedulerScreen.AddEmployee": "Add employee",
   "schedulerScreen.SearchByNameOrPosition": "Search by name or position",
   "schedulerScreen.OffThisWeek": "off this week",
@@ -21854,15 +21944,9 @@ var schedulerScreenEnglish = {
   "schedulerScreen.ReplaceTheStaffListWithNameYouCanUndo": "Replace the staff list with \u201C{name}\u201D. You can undo.",
   "schedulerScreen.DeleteName": "Delete \u201C{name}\u201D.",
   "schedulerScreen.FixCountShiftRuleProblemsBeforeSaving": "Fix {count} shift rule problems before saving.",
-  "schedulerScreen.WorkingWorkingInactiveOffTheList": "{working} working, {inactive} off the list",
-  "schedulerScreen.OneCrewForEveryWeekLastSavedSavedDirty": "One crew for every week. Last saved: {saved}{dirty}",
-  "schedulerScreen.LastSavedSavedDirtyChangesStayInThisWeekOnly": "Last saved: {saved}{dirty} \xB7 changes stay in this week only",
-  "schedulerScreen.UnsavedChanges": " \xB7 unsaved changes",
-  "schedulerScreen.SearchCountStaffByNameOrPosition": "Search {count} staff by name or position",
   "schedulerScreen.HoursHDaysDThisWeek": "{hours}h \xB7 {days}d this week",
   "schedulerScreen.NameWorking": "{name} working",
   "schedulerScreen.NobodyMatchesQuery": "Nobody matches \u201C{query}\u201D.",
-  "schedulerScreen.CountToFix": " ({count} to fix)",
   "schedulerScreen.RemoveNameFromTheStaffList": "Remove {name} from the staff list?",
   "schedulerScreen.PositionsNameCanWork": "Positions {name} can work",
   "schedulerScreen.NoPositionsPickedSoNameCannotBeScheduled": "No positions picked, so {name} cannot be scheduled.",
@@ -22242,12 +22326,6 @@ var planningEnglish = {
   "planning.previousPosition": "Previous position",
   "planning.assistant": "Scheduling assistant",
   "planning.generating": "Making schedule\u2026",
-  "planning.ai.title": "Quick changes (AI)",
-  "planning.ai.label": "What should change?",
-  "planning.ai.placeholder": "Maria called out Friday. Swap Kevin and Ana on Sunday PM.",
-  "planning.ai.hint": "AI suggests the steps. Nothing changes until you choose Apply to draft, and Undo restores the board. Staff only see it after you publish.",
-  "planning.ai.suggest": "Suggest changes",
-  "planning.ai.busy": "Thinking\u2026",
   "planning.ai.apply": "Apply to draft",
   "planning.ai.record": "Record as time-off",
   "planning.ai.callout": "{name} is off on {date}; refill their spots",
@@ -22256,13 +22334,13 @@ var planningEnglish = {
   "planning.ai.place": "Put {name} on {spot}",
   "planning.ai.swap": "Swap {name} ({spot}) with {other} ({otherSpot})",
   "planning.ai.ask.unclear": "That request isn't clear enough to change the schedule. Name each person, day and shift.",
-  "planning.ai.ask.needDay": "Which day in this week? Add the day and suggest again.",
-  "planning.ai.ask.needShift": "Which shift for {name} on {when}, AM or PM? Add it and suggest again.",
+  "planning.ai.ask.needDay": "Which day in this week?",
+  "planning.ai.ask.needShift": "Which shift for {name} on {when}, AM or PM?",
   "planning.ai.ask.notWorking": "{name} isn't scheduled on {when}. Check the person, day and shift.",
-  "planning.ai.ask.whichShift": "{name} has more than one shift on {when}. Say AM or PM and suggest again.",
+  "planning.ai.ask.whichShift": "{name} has more than one shift on {when}. AM or PM?",
   "planning.ai.ask.whichPosition": "More than one position is open on {when}. Say which one {name} should work.",
   "planning.ai.ask.noOpen": "There is no open spot for {name} on {when}. Say who they should replace.",
-  "planning.ai.stale": "The draft changed after this suggestion. Suggest again to use the current board.",
+  "planning.ai.stale": "The draft changed after this suggestion. Ask again to use the current board.",
   "planning.ai.step": "Step {step} can't be applied: {reason}",
   "planning.ai.done": "AI suggestion applied to the draft. Review the changes; Undo restores the board.",
   "planning.layoutMismatch": "The saved week uses different shift rules. Review the rules before rebuilding this draft.",
@@ -22311,7 +22389,35 @@ var planningEnglish = {
   "planning.publish": "Publish to staff",
   "planning.undo": "Undo",
   "planning.busy": "Adjusting the week\u2026",
-  "planning.covered": "{filled}/{required} required spots covered \xB7 {kept} kept",
+  "planning.staff.count": "Staff {working}/{total}",
+  "planning.staff.allWeeks": "All weeks",
+  "planning.staff.thisWeek": "This week",
+  "planning.staff.saved": "Last saved: {saved}",
+  "planning.staff.unsaved": "Unsaved changes",
+  "planning.staff.hours": "{hours}h \xB7 {days}d",
+  "planning.staff.edit": "Edit {name}",
+  "planning.staff.days": "{name}: days and hours",
+  "planning.staff.day": "{name}, {day}: {kind}",
+  "planning.staff.key": "Day key",
+  "planning.staff.am": "AM",
+  "planning.staff.pm": "PM",
+  "planning.staff.all": "All day",
+  "planning.staff.custom": "Custom hours",
+  "planning.staff.off": "Off",
+  "planning.hours.available": "Available",
+  "planning.hours.scheduled": "Scheduled",
+  "planning.hours.none": "Not scheduled",
+  "planning.hours.dated": "Changed for this date",
+  "planning.hours.unavailable": "Not available",
+  "planning.hours.suspended": "Suspended",
+  "planning.hours.inactive": "Off the list",
+  "planning.openCount": "{count} open",
+  "planning.allCovered": "Every required spot is covered.",
+  "planning.someCovered": "{filled} of {required} required spots are covered.",
+  "planning.keptCount": "{count} kept",
+  "planning.reviewFixes": "Review ({count})",
+  "planning.movePanel": "Move panel",
+  "planning.movePanelHelp": "Move panel. Drag it, or use the arrow keys. Double-click to put it back.",
   "planning.more": "More actions",
   "planning.print": "Print",
   "planning.copy": "Copy previous week",
@@ -22327,7 +22433,7 @@ var planningEnglish = {
   "planning.optional": "Optional",
   "planning.needs": "Needs coverage",
   "planning.keep": "Keep",
-  "planning.adjusted": "Adjusted",
+  "planning.changed": "Changed",
   "planning.position": "Position",
   "planning.hours": "Weekly hours",
   "planning.shiftHours": "Shift hours",
@@ -22546,6 +22652,12 @@ var filesEnglish = {
 
 // ../src/lib/internal-tools/i18n/en.ts
 var en = {
+  "inventoryForm.more": "More",
+  "inventoryForm.back": "Back to inventory",
+  "inventoryForm.recovery": "Device recovery",
+  "inventoryForm.saved": "Saved count",
+  "inventoryForm.deviceSaved": "Draft on this device",
+  "inventoryForm.unsaved": "Unsaved changes",
   ...schedulerScreenEnglish,
   ...scheduleShellEnglish,
   ...hoursEnglish,
@@ -22557,18 +22669,18 @@ var en = {
   "inventoryViews.workingCatalog": "Labels: working count\u2019s captured catalog, revision {revision}. Earlier server catalog versions are unavailable; columns join by item ID.",
   "inventoryViews.unavailableLabels": "The current shared catalog could not be loaded. Saved fields are shown by raw item ID unless a matching-date device catalog is available.",
   "inventoryViews.navigation": "Inventory views",
-  "inventoryViews.count": "Count",
+  "inventoryViews.count": "Inventory sheet",
   "inventoryViews.orders": "Order checklist",
-  "inventoryViews.catalog": "Catalog",
+  "inventoryViews.catalog": "Item list",
   "inventoryViews.history": "History",
-  "inventoryViews.printFull": "Print full report",
+  "inventoryViews.printFull": "Print",
   "inventoryViews.printChecklist": "Print checklist",
   "inventoryViews.printSaved": "Print saved report",
   "inventoryViews.manual": "Marked ordered is a manual checklist indication. Checking or saving does not send an order to a supplier.",
   "inventoryViews.checklistSupplier": "Checklist supplier",
   "inventoryViews.overrideLabel": "order override",
   "inventoryViews.sharedCatalog": "Current shared catalog \xB7 revision {revision}",
-  "inventoryViews.editCatalog": "Edit catalog",
+  "inventoryViews.editCatalog": "Edit item list",
   "inventoryViews.noDifferences": "No item differences from the captured catalog.",
   "inventoryViews.historyHelp": "Saved-day lookup is read-only and separate from your working count. The lookup covers 14 calendar dates, including its end date.",
   "inventoryViews.historyEnd": "History end date",
@@ -22594,13 +22706,13 @@ var en = {
   "inventoryViews.no": "No",
   "inventoryViews.savedColumn": "Saved server fields",
   "inventoryCount.date": "Count date",
-  "inventoryCount.save": "Save count & checklist",
+  "inventoryCount.save": "Save count",
   "inventoryCount.clear": "Clear count",
   "inventoryCount.clearConfirm": "Clear the counts and device-only skips on this screen? Saved server counts and other dates are unchanged.",
   "inventoryCount.units": "Use the catalog notation shown on each row. Units and pack conversions are not inferred.",
   "inventoryCount.editHelp": "Edit catalog names, suppliers and Use values. Saved counts remain attached to their item IDs. The current counting session keeps its captured catalog for review.",
   "inventoryCount.deviceOnly": "Progress and skips are device-only. Save count & checklist shares on hand, order and manual Marked ordered fields only; it does not share skips or mark the session complete.",
-  "inventoryCount.deviceFailed": "Some device copies could not be protected. Keep this page open and download current progress. Unreadable recovery bytes are preserved.",
+  "inventoryCount.deviceFailed": "Device storage is unavailable. Keep this page open and download a device copy.",
   "inventoryCount.deviceSaved": "Progress saved on this device.",
   "inventoryCount.devicePending": "Progress is not yet protected on this device.",
   "inventoryCount.progress": "Counting progress on this device",
@@ -22623,7 +22735,7 @@ var en = {
   "inventoryCount.allSections": "All catalog sections",
   "inventoryCount.filter": "Show rows",
   "inventoryCount.needsOrdering": "Needs ordering",
-  "inventoryCount.noRows": "No rows match these filters. Overall progress still includes the full captured catalog.",
+  "inventoryCount.noRows": "No items for the selected suppliers.",
   "inventoryCount.previous": "Compare previous count dates",
   "inventoryCount.loadingCatalog": "Loading the counting catalog\u2026",
   "inventoryCount.orderList": "Order list",
@@ -22647,21 +22759,21 @@ var en = {
   "inventoryCount.state.text": "Free-text count",
   "inventoryCount.state.enough": "Enough",
   "inventoryCount.state.skipped": "Skipped on this device",
-  "inventoryCount.saved": "Count & checklist fields saved for {date}. Progress and skips remain device-only; no order was sent to a supplier.",
-  "inventoryCount.olderSaved": "Earlier count & checklist fields saved for {date}. Newer input remains on this device; no order was sent to a supplier.",
-  "inventoryCount.savedHistoryFailed": "Count & checklist fields saved for {date}, but saved-day refresh failed. Current input and device-only progress are retained.",
+  "inventoryCount.saved": "Count saved for {date}.",
+  "inventoryCount.olderSaved": "Earlier count saved for {date}. Newer changes remain on this device.",
+  "inventoryCount.savedHistoryFailed": "Count saved for {date}, but saved-day refresh failed. Current input is retained.",
   "inventoryCount.catalogUnavailable": "The counting catalog is unavailable. Recovered values are retained. Retry loading the source catalog.",
   "inventoryCount.retryLoad": "Retry source load",
   "inventoryCount.recoveryNote": "These device bytes could not be read and were not replaced. Download the original source before repair.",
   "inventoryCount.loadingDay": "Loading saved count fields before starting a new count\u2026",
   "inventoryCount.dayUnavailable": "Saved count fields are unavailable. Retry before starting; recovered device work is retained.",
-  "inventoryCount.olderHistoryFailed": "Earlier count & checklist fields saved for {date}, but saved-day refresh failed. Newer input and device-only progress remain on this device.",
+  "inventoryCount.olderHistoryFailed": "Earlier count saved for {date}, but saved-day refresh failed. Newer changes remain on this device.",
   "inventoryCount.adopt": "Use reviewed catalog by item ID",
   "inventoryCount.adoptConfirm": "Use the reviewed catalog for this device count? Existing IDs keep their counts, removed IDs stay available for review, and new items increase the total. The previous device snapshot will be archived first.",
   "inventoryCount.retained": "Removed item IDs stay in their captured sections for review. Names never transfer a count to another item.",
   "inventoryCount.archives": "Prior device catalog snapshots",
   "inventoryCount.retainedId": "Retained from the captured catalog \xB7 ID: {id}",
-  "inventoryCount.saveBottom": "Save count & checklist",
+  "inventoryCount.saveBottom": "Save count",
   "historyHub.open": "Open shared import history",
   "historyHub.bounds": "Look up one exact sales date or one exact inclusive hours period. This service does not search across periods. Shared history contains reviewed values and output metadata; original uploads are unavailable.",
   "historyHub.kind": "Import kind",
@@ -22737,11 +22849,27 @@ var en = {
   "cash.lookup.reviewRequired": "Review the saved copy and frozen attempt below. Choose Review replacement to check the current record again and confirm.",
   "cash.lookup.title": "Saved cash days",
   "cash.lookup.return": "Return to cash draft",
-  "cash.ask.title": "Ask about cash",
-  "cash.ask.label": "Question",
-  "cash.ask.hint": "Answers come from AI using the last 30 days of saved sheets for both stores. Check important figures in the saved record.",
-  "cash.ask.submit": "Ask",
-  "cash.ask.busy": "Reading saved sheets\u2026",
+  "chat.title": "Assistant",
+  "chat.open": "Open assistant",
+  "chat.openNew": "Open assistant, new reply",
+  "chat.new": "New chat",
+  "chat.close": "Close chat",
+  "chat.log": "Chat messages",
+  "chat.message": "Message",
+  "chat.placeholder": "Type a message",
+  "chat.send": "Send",
+  "chat.you": "You:",
+  "chat.thinking": "Thinking\u2026",
+  "chat.resize": "Resize chat. Drag, or use the arrow keys. Double-click to reset.",
+  "chat.empty": "Ask about the schedule, cash or both.",
+  "chat.help": "Nothing changes until you choose Apply to draft. Check important cash figures in the saved record.",
+  "chat.openStation": "Open a station's schedule first, then ask again.",
+  "chat.goToStation": "Open {station}",
+  "chat.applied": "Applied to the draft. Use Undo to restore the board.",
+  "chat.affected": "Affected shifts:",
+  "chat.openSpot": "Open",
+  "chat.noShifts": "No shifts",
+  "chat.hours": "{shift}, {date}: show hours",
   "cash.ask.covered": "Based on saved sheets from {from} to {to}.",
   "cash.ask.none": "No saved sheets in the last 30 days.",
   "cash.ask.figures": "From saved sheets",
@@ -25436,7 +25564,7 @@ var index_default = {
         return json2({ schemaVersion: 1, error: { code: "unavailable" } }, 503, request, env, noStore);
       }
     }
-    const assistantMatch = path.match(/^\/api\/assistant\/(cash|schedule)$/);
+    const assistantMatch = path.match(/^\/api\/assistant\/(chat|cash|schedule)$/);
     if (assistantMatch && request.method === "POST") {
       const denied = await managerAuthError(request, env);
       if (denied) return denied;
@@ -25450,21 +25578,25 @@ var index_default = {
         return json2({ error: "body_too_large" }, 413, request, env);
       }
       const cash = assistantMatch[1] === "cash" ? body : null;
+      const chat = assistantMatch[1] === "chat" ? chatRequestSchema.safeParse(body) : null;
       const draft = assistantMatch[1] === "schedule" ? scheduleAssistantRequestSchema.safeParse(body) : null;
       if (cash && (typeof cash.question !== "string" || !cash.question.trim() || cash.question.length > 500 || typeof cash.to !== "string" || !WEEK_RE.test(cash.to) || Number.isNaN(Date.parse(cash.to)))) return json2({ error: "invalid_body" }, 400, request, env);
-      if (!cash && !draft?.success) return json2({ error: "invalid_body" }, 400, request, env);
+      if (!cash && !draft?.success && !chat?.success) return json2({ error: "invalid_body" }, 400, request, env);
       if (!await checkHourlyThrottle(env, "rla", ASSISTANT_LIMIT_PER_HOUR, clientIp(request))) {
         return json2({ error: "rate_limited" }, 429, request, env, { "Retry-After": "3600" });
       }
       try {
         if (draft?.success) return json2(await proposeScheduleChanges(ai, draft.data), 200, request, env, noStore);
+        const loadCash = /* @__PURE__ */ __name(async (to2) => {
+          const raws = await Promise.all(CASHOUT_STORES.flatMap((store) => cashoutHistoryDates(to2).map((date6) => env.SCHEDULES.get(cashoutKey(store, date6)))));
+          return raws.flatMap((raw) => {
+            const doc = raw ? safeParse3(raw) : null;
+            return doc?.sheet ? [doc] : [];
+          });
+        }, "loadCash");
+        if (chat?.success) return json2({ parts: await answerChat(ai, chat.data, () => loadCash(chat.data.to)) }, 200, request, env, noStore);
         const { question, to } = cash;
-        const raws = await Promise.all(CASHOUT_STORES.flatMap((store) => cashoutHistoryDates(to).map((date6) => env.SCHEDULES.get(cashoutKey(store, date6)))));
-        const days = raws.flatMap((raw) => {
-          const doc = raw ? safeParse3(raw) : null;
-          return doc?.sheet ? [doc] : [];
-        });
-        return json2(await answerCashQuestion(ai, question.trim(), days, to), 200, request, env, noStore);
+        return json2(await answerCashQuestion(ai, question.trim(), await loadCash(to), to), 200, request, env, noStore);
       } catch (error62) {
         return json2({ error: assistantErrorCode(error62) }, 502, request, env, noStore);
       }

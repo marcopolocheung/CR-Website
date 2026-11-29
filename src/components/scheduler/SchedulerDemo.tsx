@@ -76,7 +76,8 @@ import { GenerationReportBanner, GuidedFixPanel, HoursSummary, MonthStrip, Onboa
 import ScheduleWorkspace, { type ScheduleWorkspaceProps } from './ScheduleWorkspace'
 import StaffWorkspace, { type StaffWorkspaceProps } from './StaffWorkspace'
 import SchedulingAgent from './SchedulingAgent'
-import ScheduleAssistant from './ScheduleAssistant'
+import { useShareSchedule } from '../internal/AssistantSchedule'
+import { employeeColorsFor } from './employee-colors'
 import { prepareAssistantOps } from '@/lib/scheduler/assistant'
 export default function SchedulerDemo({ restaurantId }: { restaurantId?: string } = {}) {
   const controller=useRef<HTMLDivElement>(null)
@@ -334,6 +335,12 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
   const text=useSchedulerText()
   const draftContext = JSON.stringify([restaurantId, weekStart, session.generation, active, employees, template, assignments,
     exclusions, requestSource.record?.revision, hoursSource.page?.events, activeHoursReviews, slots])
+  // Unlike draftContext, switching tools doesn't change this, so a suggestion still applies after coming back.
+  const assistantKey = JSON.stringify([restaurantId, weekStart, session.generation, employees, template, assignments,
+    exclusions, requestSource.record?.revision, hoursSource.page?.events, activeHoursReviews, slots])
+  // Keeps each person's color across moves, staff changes and weeks.
+  const colorRegistry = useRef<Map<string, string>>(new Map())
+  colorRegistry.current = employeeColorsFor(employees.map(employee => employee.id), colorRegistry.current)
   const currentDraftContext = useRef(draftContext)
   currentDraftContext.current = draftContext
   const adjustment = useDraftAdjustment({
@@ -1619,7 +1626,16 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
     effectiveSlots:slots.map(slot=>({...slot,date:slot.date??dateForDay(weekStart,slot.day)})),
   }:{}
 
+  useShareSchedule(requestStation, weekStart && !storeLoading && !storeOffline ? {
+    station: requestStation, stationName: restaurantName ?? requestStation, weekStart, draftKey: assistantKey,
+    input: { employees: scheduleEmployees, slots, assignments, exclusions }, colors: colorRegistry.current, active,
+    disabled: isGenerating || adjustment.busy || mutationBusy || ruleProblems.length > 0 || requestDirty || hoursBlocked,
+    apply: ops => { setExternalAvailability(false); changeView('schedule'); void adjustment.run(input => prepareAssistantOps(input, ops), autoAdjust, 'planning.ai.done') },
+    record: (employeeId, date) => { setRequestPrefill({ id: crypto.randomUUID(), employeeId, date }); changeView('requests', true) },
+  } : null)
+
   const scheduleWorkspace: ScheduleWorkspaceProps = {
+    employeeColors: colorRegistry.current,
     hoursDays:hoursSource.page?.events.map(e=>e.data)??[],
     publishedHours:resolvedHours.days,
     hoursPending:resolvedHours.pending,
@@ -1839,12 +1855,6 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
             onEmployee={employeeId=>{setStaffQuery(employees.find(e=>e.id===employeeId)?.name??'');openEmployeeSettings();setStaffPanelRequest({open:{employeeId}})}}/>
         </fieldset>
       </section>
-      <details className={css.assistant} hidden={tab!=='schedule'} open><summary>{t('planning.ai.title')}</summary>{weekStart&&active&&managerCode&&<ScheduleAssistant key={`${requestStation}:${weekStart}:${session.generation}`}
-        input={{employees:scheduleEmployees,slots,assignments,exclusions}} weekStart={weekStart} draftKey={draftContext} token={managerCode} locale={requestLocale}
-        disabled={storeLoading||storeOffline||isGenerating||adjustment.busy||mutationBusy||ruleProblems.length>0||requestDirty||hoursBlocked}
-        onApply={ops=>{setExternalAvailability(false);void adjustment.run(input=>prepareAssistantOps(input,ops),autoAdjust,'planning.ai.done')}}
-        onRecord={(employeeId,date)=>{setRequestPrefill({id:crypto.randomUUID(),employeeId,date});changeView('requests',true)}}
-        onDenied={caught=>{if(caught instanceof StoreAuthError)session.expire()}}/>}</details>
       {AGENT_API&&<details className={css.assistant} hidden={tab!=='schedule'}><summary>{t('planning.assistant')}</summary>{weekStart&&active&&<SchedulingAgent key={`${requestStation}:${weekStart}:${session.generation}`} token={managerCode}
         context={{...agentHoursContext,stationId:requestStation,weekStart,employees,template,assignments:assignments.filter(item=>item.employeeId),requests:{phase:requestSource.phase,revision:requestSource.record?.revision??0,data:requestSource.record?.data??null}}}
         disabled={storeLoading||storeOffline||isGenerating||adjustment.busy||mutationBusy||ruleProblems.length>0||requestSource.phase!=='ready'||requestDirty||hoursBlocked}

@@ -1,5 +1,6 @@
 import { requestRecord, saveRequests, readRequestMutation } from './schedule-requests'
-import { answerCashQuestion, assistantErrorCode, proposeScheduleChanges } from './assistant'
+import { answerCashQuestion, answerChat, assistantErrorCode, proposeScheduleChanges } from './assistant'
+import { chatRequestSchema } from '../../src/lib/assistant-chat'
 import { scheduleAssistantRequestSchema } from '../../src/lib/scheduler/assistant'
 import { parseCashAmount } from '../../src/lib/cashout'
 import { businessDate, isStationId, isStoreId, STATION_STORES, type StationId, type StoreId } from '../../src/lib/internal-tools/contracts'
@@ -1427,7 +1428,8 @@ export default {
     }
 
     // Manager assistant: reads cash history or proposes draft schedule edits. It never writes records.
-    const assistantMatch = path.match(/^\/api\/assistant\/(cash|schedule)$/)
+    // The site uses /chat. /cash and /schedule stay for older site builds, because the site and Worker are deployed separately.
+    const assistantMatch = path.match(/^\/api\/assistant\/(chat|cash|schedule)$/)
     if (assistantMatch && request.method === 'POST') {
       const denied = await managerAuthError(request, env)
       if (denied) return denied
@@ -1441,19 +1443,23 @@ export default {
         return json({ error: 'body_too_large' }, 413, request, env)
       }
       const cash = assistantMatch[1] === 'cash' ? body as { question?: unknown; to?: unknown } | null : null
+      const chat = assistantMatch[1] === 'chat' ? chatRequestSchema.safeParse(body) : null
       const draft = assistantMatch[1] === 'schedule' ? scheduleAssistantRequestSchema.safeParse(body) : null
       if (cash && (typeof cash.question !== 'string' || !cash.question.trim() || cash.question.length > 500
         || typeof cash.to !== 'string' || !WEEK_RE.test(cash.to) || Number.isNaN(Date.parse(cash.to)))) return json({ error: 'invalid_body' }, 400, request, env)
-      if (!cash && !draft?.success) return json({ error: 'invalid_body' }, 400, request, env)
+      if (!cash && !draft?.success && !chat?.success) return json({ error: 'invalid_body' }, 400, request, env)
       if (!(await checkHourlyThrottle(env, 'rla', ASSISTANT_LIMIT_PER_HOUR, clientIp(request)))) {
         return json({ error: 'rate_limited' }, 429, request, env, { 'Retry-After': '3600' })
       }
       try {
         if (draft?.success) return json(await proposeScheduleChanges(ai, draft.data), 200, request, env, noStore)
+        const loadCash = async (to: string) => {
+          const raws = await Promise.all(CASHOUT_STORES.flatMap(store => cashoutHistoryDates(to).map(date => env.SCHEDULES.get(cashoutKey(store, date)))))
+          return raws.flatMap(raw => { const doc = raw ? safeParse(raw) as CashoutDay | null : null; return doc?.sheet ? [doc] : [] })
+        }
+        if (chat?.success) return json({ parts: await answerChat(ai, chat.data, () => loadCash(chat.data.to)) }, 200, request, env, noStore)
         const { question, to } = cash as { question: string; to: string }
-        const raws = await Promise.all(CASHOUT_STORES.flatMap(store => cashoutHistoryDates(to).map(date => env.SCHEDULES.get(cashoutKey(store, date)))))
-        const days = raws.flatMap(raw => { const doc = raw ? safeParse(raw) as CashoutDay | null : null; return doc?.sheet ? [doc] : [] })
-        return json(await answerCashQuestion(ai, question.trim(), days, to), 200, request, env, noStore)
+        return json(await answerCashQuestion(ai, question.trim(), await loadCash(to), to), 200, request, env, noStore)
       } catch (error) {
         return json({ error: assistantErrorCode(error) }, 502, request, env, noStore)
       }

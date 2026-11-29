@@ -236,3 +236,136 @@ test('a reply in the wrong format is an error, because Cloudflare does not guara
     assert.deepEqual([response.status, await response.json()], [502, { error: 'assistant_failed' }], JSON.stringify(reply))
   })
 })
+
+// --- One chat for schedule and cash ---
+
+/** Answers each Workers AI call in turn (an error status instead of a reply fails that call) and records what was sent. */
+async function withReplies<T>(replies: (Record<string, unknown> | number)[], run: (sent: { system: string; content: Record<string, any> }[]) => Promise<T>) {
+  const sent: { system: string; content: Record<string, any> }[] = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+    const { messages } = JSON.parse(String(init?.body))
+    const reply = replies[sent.length]
+    sent.push({ system: messages[0].content, content: JSON.parse(messages[1].content) })
+    assert.notEqual(reply, undefined, 'unexpected extra AI call')
+    return typeof reply === 'number' ? new Response('{}', { status: reply })
+      : new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(reply) } }] }), { status: 200 })
+  }) as typeof fetch
+  try { return await run(sent) } finally { globalThis.fetch = realFetch }
+}
+const { text: _text, ...openDraft } = draft
+const chatBody = (text: string, extra: Record<string, unknown> = {}) => ({ text, to: '2026-11-28', history: [], draft: openDraft, ...extra })
+const chat = async (env: ReturnType<typeof mockEnv>, body: unknown, token?: string) => {
+  const response = await handler.fetch(post('/api/assistant/chat', body, token), env)
+  return { status: response.status, body: await response.json() as { parts: Record<string, any>[]; error?: string } }
+}
+const read = (extra: Record<string, unknown> = {}) => ({ reply: 'OK.', operations: [], lookups: [], cashQuestion: null, cashDate: null, aboutSchedule: false, ...extra })
+const callout = { type: 'callout', employeeId: 'e1', date: '2026-11-27', shift: null, otherEmployeeId: null, toDate: null, toShift: null, role: null }
+
+test('chat needs the manager code, the AI keys and a valid message', async () => {
+  const env = mockEnv()
+  assert.equal((await chat(env, chatBody('hi'), 'wrong')).status, 401)
+  assert.equal((await chat(mockEnv(''), chatBody('hi'))).status, 503)
+  for (const bad of [chatBody(' '), chatBody('x'.repeat(501)), chatBody('hi', { to: 'today' }), chatBody('hi', { draft: { ...openDraft, weekStart: 'x' } }),
+    chatBody('hi', { history: Array(7).fill({ from: 'manager', text: 'x' }) }), chatBody('hi', { history: [{ from: 'system', text: 'x' }] })]) {
+    assert.equal((await chat(env, bad)).status, 400)
+  }
+})
+
+test('a schedule message takes one AI call and never sends cash records or who works when', async () => {
+  const env = mockEnv()
+  saveCashDays(env)
+  await withReplies([read({ reply: 'Ana is off Friday.', operations: [callout], aboutSchedule: true })], async sent => {
+    const { status, body } = await chat(env, chatBody('Ana called out Friday'))
+    assert.equal(status, 200)
+    assert.deepEqual(body.parts, [{ kind: 'schedule', reply: 'Ana is off Friday.', operations: [{ type: 'callout', employeeId: 'e1', date: '2026-11-27' }] }])
+    assert.equal(sent.length, 1)
+    const { cashDates, ...rest } = sent[0].content
+    assert.deepEqual(rest, { message: 'Ana called out Friday', recent: [], today: { day: 'Saturday', date: 'Nov 28' },
+      employees: [{ id: 'e1', name: 'Ana' }, { id: 'e2', name: 'Kevin' }], dates: [{ day: 'Friday', date: '2026-11-27' }], positions: ['server'] })
+    // Dates to look up, so the model never works out which date "Friday" was.
+    assert.deepEqual(cashDates.slice(0, 3), [{ day: 'Saturday', date: 'Nov 28' }, { day: 'Friday', date: 'Nov 27' }, { day: 'Thursday', date: 'Nov 26' }])
+    assert.equal(cashDates.length, 14)
+  })
+})
+
+test('a cash message makes a second call with the rewritten question and the saved sheets only', async () => {
+  const env = mockEnv()
+  saveCashDays(env)
+  const history = [{ from: 'manager', text: 'How was CR3 on Nov 26?' }, { from: 'assistant', text: 'CR3 had no Z report on Nov 26.' }]
+  const replies = [read({ cashQuestion: 'How was CR2 on Nov 25?' }), { language: 'English', answer: 'CR2 had no Z report on Nov 25.', figures: [{ kind: 'z', store: 'CR2', date: 'Nov 25', cashier: null }] }]
+  await withReplies(replies, async sent => {
+    const { body } = await chat(env, chatBody('What about CR2?', { history }))
+    assert.deepEqual(sent[0].content.recent, history)
+    assert.equal(sent[1].content.question, 'How was CR2 on Nov 25?')
+    assert.equal(sent[1].content.recent, undefined)
+    assert.equal(sent[1].content.employees, undefined)
+    assert.deepEqual(body.parts, [{ kind: 'cash', answer: 'CR2 had no Z report on Nov 25.', coveredDates: { from: '2026-11-20', to: '2026-11-26' },
+      figures: [{ kind: 'z', store: 'CR2', date: '2026-11-25', turnIn: 15000, expected: null, difference: null }] }])
+  })
+})
+
+test('code adds the picked date to a cash question, but only a real recent date that is missing', async () => {
+  const env = mockEnv()
+  saveCashDays(env)
+  const asked = async (cashQuestion: string, cashDate: string | null) =>
+    withReplies([read({ cashQuestion, cashDate }), { answer: 'ok', figures: [] }], async sent => {
+      await chat(env, chatBody('x'))
+      return sent[1].content.question
+    })
+  assert.equal(await asked("What was Friday's deposit?", 'Nov 27'), "What was Friday's deposit? (Nov 27)")
+  assert.equal(await asked('What was the deposit on Nov 27?', 'Nov 27'), 'What was the deposit on Nov 27?')
+  // "Nov 2" is not already there just because "Nov 27" is.
+  assert.equal(await asked('How did Nov 20 compare?', 'Nov 27'), 'How did Nov 20 compare? (Nov 27)')
+  assert.equal(await asked('How short was CR3?', null), 'How short was CR3?')
+  assert.equal(await asked('How short was CR3?', 'Jan 1'), 'How short was CR3?')
+})
+
+test('one message can change the schedule, look up hours and ask about cash', async () => {
+  const env = mockEnv()
+  saveCashDays(env)
+  const first = read({ reply: 'Ana is off Friday.', operations: [callout], lookups: [{ employeeId: null, date: '2026-11-27', shift: null }], cashQuestion: 'Was CR3 short?', aboutSchedule: true })
+  await withReplies([first, { answer: 'CR3 was short.', figures: [] }], async () => {
+    const { body } = await chat(env, chatBody('all three'))
+    assert.deepEqual(body.parts.map(p => p.kind), ['schedule', 'shifts', 'cash'])
+    assert.deepEqual(body.parts[1], { kind: 'shifts', date: '2026-11-27', slotIds: ['s1'] })
+  })
+  // If only the cash call fails, the schedule answer is still returned.
+  await withReplies([first, 429], async () => {
+    const { status, body } = await chat(env, chatBody('all three'))
+    assert.equal(status, 200)
+    assert.deepEqual(body.parts.map(p => p.kind), ['schedule', 'shifts', 'failed'])
+    assert.equal(body.parts[2].error, 'assistant_quota')
+  })
+  await withReplies([503], async () => {
+    const { status, body } = await chat(env, chatBody('hi'))
+    assert.deepEqual([status, body.error], [502, 'assistant_busy'])
+  })
+})
+
+test('with no station open, schedule requests ask for one and cash still works', async () => {
+  const env = mockEnv()
+  saveCashDays(env)
+  await withReplies([read({ aboutSchedule: true, operations: [callout], cashQuestion: 'Was CR3 short?' }), { answer: 'Yes.', figures: [] }], async sent => {
+    const { body } = await chat(env, chatBody('Ana called out. Was CR3 short?', { draft: null }))
+    assert.deepEqual(body.parts.map(p => p.kind), ['openStation', 'cash'])
+    assert.deepEqual([sent[0].content.employees, sent[0].content.dates], [[], []])
+  })
+})
+
+test('unknown people, missing days and off-topic messages never become changes or guesses', async () => {
+  const env = mockEnv()
+  await withReplies([read({ reply: 'Swap them.', operations: [{ ...callout, employeeId: 'ghost' }], lookups: [{ employeeId: 'ghost', date: '2026-11-27', shift: null }], aboutSchedule: true })], async () => {
+    const { body } = await chat(env, chatBody('x'))
+    assert.deepEqual(body.parts, [{ kind: 'question', question: { code: 'unclear' } }])
+  })
+  await withReplies([read({ lookups: [{ employeeId: null, date: null, shift: null }], aboutSchedule: true })], async () => {
+    assert.deepEqual((await chat(env, chatBody("Who's working?"))).body.parts, [{ kind: 'question', question: { code: 'needDay' } }])
+  })
+  await withReplies([read({ reply: 'I can help with the schedule and saved cash days.' })], async () => {
+    assert.deepEqual((await chat(env, chatBody('Tell me a joke'))).body.parts, [{ kind: 'text', text: 'I can help with the schedule and saved cash days.' }])
+  })
+  await withReplies([{ reply: 'no lists' }], async () => {
+    assert.equal((await chat(env, chatBody('x'))).status, 502)
+  })
+})

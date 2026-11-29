@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { sample, slots as fixtureSlots } from '../../components/scheduler-prototype/model'
-import { AssistantStepProblem, prepareAssistantOps, resolveIntents, type AssistantIntent } from './assistant'
+import { AssistantStepProblem, prepareAssistantOps, resolveIntents, type AssistantIntent, resolveLookup } from './assistant'
 import { repairSchedule } from './repair'
 import { validateSchedule } from './validator'
 
@@ -165,3 +165,28 @@ function swappable(input: ReturnType<typeof fixture>) {
     if (a.employeeId !== b.employeeId && validateSchedule({ ...input, assignments: traded(a, b), requireCoverage: false }).length === 0) return { a, b }
   throw new Error('the sample week has no legal swap')
 }
+
+const lookupDraft = {
+  slots: [
+    { id: 'fri-pm', date: '2026-11-27', period: 'PM', start: 960 }, { id: 'fri-am', date: '2026-11-27', period: 'AM', start: 600 },
+    { id: 'fri-open', date: '2026-11-27', period: 'AM', start: 630 }, { id: 'sun-am', date: '2026-11-22', period: 'AM', start: 600 },
+  ],
+  assignments: [{ slotId: 'fri-pm', employeeId: 'maria' }, { slotId: 'fri-am', employeeId: 'maria' }, { slotId: 'sun-am', employeeId: 'ana' }],
+}
+
+test('who is working lists every spot that day in time order, including open ones', () => {
+  assert.deepEqual(resolveLookup({ employeeId: null, date: '2026-11-27', shift: null }, lookupDraft), { date: '2026-11-27', slotIds: ['fri-am', 'fri-open', 'fri-pm'] })
+  assert.deepEqual(resolveLookup({ employeeId: null, date: '2026-11-27', shift: 'AM' }, lookupDraft), { date: '2026-11-27', shift: 'AM', slotIds: ['fri-am', 'fri-open'] })
+})
+
+test('one person\'s hours are only their own spots, for a day or the whole week', () => {
+  assert.deepEqual(resolveLookup({ employeeId: 'maria', date: '2026-11-27', shift: null }, lookupDraft), { employeeId: 'maria', date: '2026-11-27', slotIds: ['fri-am', 'fri-pm'] })
+  assert.deepEqual(resolveLookup({ employeeId: 'ana', date: null, shift: null }, lookupDraft), { employeeId: 'ana', slotIds: ['sun-am'] })
+  assert.deepEqual(resolveLookup({ employeeId: 'ana', date: '2026-11-27', shift: null }, lookupDraft), { employeeId: 'ana', date: '2026-11-27', slotIds: [] })
+})
+
+test('a lookup without a usable day or shift asks instead of guessing', () => {
+  assert.deepEqual(resolveLookup({ employeeId: null, date: null, shift: null }, lookupDraft), { question: { code: 'needDay' } })
+  assert.deepEqual(resolveLookup({ employeeId: 'maria', date: '2027-01-01', shift: null }, lookupDraft), { question: { code: 'needDay' } })
+  assert.deepEqual(resolveLookup({ employeeId: 'maria', date: '2026-11-27', shift: 'brunch' }, lookupDraft), { question: { code: 'unclear' } })
+})

@@ -28,14 +28,15 @@ export type AssistantIntent = {
 const id = z.string().min(1).max(128)
 const date = z.string().refine(value => businessDate(value) !== null)
 /** The draft on screen, as sent to the Worker. Caps match agent-contracts. */
-export const scheduleAssistantRequestSchema = z.object({
-  text: z.string().trim().min(1).max(500),
+export const scheduleDraftSchema = z.object({
   weekStart: date,
   employees: z.array(z.object({ id, name: z.string().min(1).max(120), roles: z.array(z.string().max(40)).max(40), active: z.boolean() })).max(100),
   slots: z.array(z.object({ id, day: z.enum(DAYS), period: z.enum(PERIODS), role: z.string().max(40), label: z.string().max(60),
     start: z.number().int().min(0).max(1439), end: z.number().int().max(2880), required: z.boolean(), date })).max(200),
   assignments: z.array(z.object({ slotId: id, employeeId: id, locked: z.boolean().optional() })).max(200),
 })
+export const scheduleAssistantRequestSchema = scheduleDraftSchema.extend({ text: z.string().trim().min(1).max(500) })
+export type ScheduleDraft = z.infer<typeof scheduleDraftSchema>
 export type ScheduleAssistantRequest = z.infer<typeof scheduleAssistantRequestSchema>
 
 class NeedsAnswer extends Error {
@@ -99,6 +100,22 @@ export function resolveIntents(intents: readonly AssistantIntent[], draft: {
     if (!(error instanceof NeedsAnswer)) throw error
     return { operations: [], question: error.question }
   }
+}
+
+/** The spots that answer a question about hours. With employeeId, only theirs. Without it, everyone's, including open spots. */
+export type ShiftLookup = { employeeId?: string; date?: string; shift?: string; slotIds: string[] }
+
+/** Code finds the hours; the model only says which person, day and shift were asked about. */
+export function resolveLookup({ employeeId, date, shift }: { employeeId: string | null; date: string | null; shift: string | null }, draft: {
+  slots: readonly { id: string; date?: string; period: string; start: number }[]
+  assignments: readonly { slotId: string; employeeId: string }[]
+}): ShiftLookup | { question: AssistantQuestion } {
+  if (date ? !draft.slots.some(s => s.date === date) : !employeeId) return { question: { code: 'needDay' } }
+  if (shift && !PERIODS.some(p => p === shift)) return { question: { code: 'unclear' } }
+  const theirs = new Set(draft.assignments.filter(a => a.employeeId === employeeId).map(a => a.slotId))
+  const found = draft.slots.filter(s => (!date || s.date === date) && (!shift || s.period === shift) && (!employeeId || theirs.has(s.id)))
+    .sort((a, b) => (a.date ?? '').localeCompare(b.date ?? '') || a.start - b.start)
+  return { ...(employeeId ? { employeeId } : {}), ...(date ? { date } : {}), ...(shift ? { shift } : {}), slotIds: found.map(s => s.id) }
 }
 
 /** A failed step, numbered from 1 so the UI can say which one. */

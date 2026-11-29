@@ -1,4 +1,5 @@
 import ImportResumeTransition from '@/components/internal/ImportResumeTransition'
+import { AssistantScheduleProvider } from '@/components/internal/AssistantSchedule'
 import CashCopyTransition from '@/components/internal/CashCopyTransition'
 import ManagerSession from '@/components/internal/ManagerSession'
 import WorkspaceHost from '@/components/internal/WorkspaceHost'
@@ -10,6 +11,6 @@ import { internalThemeClassName } from '@/components/internal/ui/Theme'
 
 export default function InternalToolsLayout({ children }: { children: React.ReactNode }) {
   return <InternalLanguage banner={false}><NavigationProtection><ManagerSession><ShellTaskProvider>
-    <CashCopyTransition><ImportResumeTransition><InternalShell themeClassName={internalThemeClassName}><WorkspaceHost>{children}</WorkspaceHost></InternalShell></ImportResumeTransition></CashCopyTransition>
+    <CashCopyTransition><ImportResumeTransition><AssistantScheduleProvider><InternalShell themeClassName={internalThemeClassName}><WorkspaceHost>{children}</WorkspaceHost></InternalShell></AssistantScheduleProvider></ImportResumeTransition></CashCopyTransition>
   </ShellTaskProvider></ManagerSession></NavigationProtection></InternalLanguage>
 }
