@@ -118,8 +118,20 @@ def open_planning(browser, url, kitchen=False, width=1500, request_failure=None,
     station = 'CR3-kitchen' if kitchen else 'CR3-diningroom'
     page.goto(f'{url}/scheduler-demo/{station}.html', wait_until='networkidle')
     views.unlock(page)
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered')
+    coverage(page, 28, 28)
     return context, page, store, errors
+
+
+def coverage(page, filled, required, kept=None):
+    """The open count beside the draft message. Pass kept to check the kept count too (it's hidden at zero)."""
+    summary = page.locator('[data-planning-coverage]')
+    expect(summary).to_contain_text(f'{required - filled} open')
+    expect(summary).to_contain_text('Every required spot is covered.' if filled == required else f'{filled} of {required} required spots are covered.')
+    expect(page.locator('[data-planning-slot]')).to_have_count(required)
+    if kept:
+        expect(summary).to_contain_text(f'{kept} kept')
+    elif kept == 0:
+        expect(summary).not_to_contain_text('kept')
 
 
 def snapshot(page):
@@ -145,7 +157,7 @@ def check_planning(browser, url, artifacts):
     target = page.locator(f'[data-planning-slot="{target_id}"] button').first
     source.drag_to(target)
     expect(target).to_have_attribute('aria-label', re.compile('Jesus, Keep$'))
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered · 1 kept')
+    coverage(page, 28, 28, kept=1)
     page.get_by_role('button', name='Undo', exact=True).click()
     assert snapshot(page) == before
     source.click()
@@ -166,17 +178,17 @@ def check_planning(browser, url, artifacts):
     target.focus(); page.keyboard.press('Enter')
     expect(target).to_contain_text('Jesus')
     expect(target).to_have_attribute('aria-label', re.compile('Keep$'))
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered · 1 kept')
+    coverage(page, 28, 28, kept=1)
     page.locator('#planning-team').get_by_role('button', name='Place Jules', exact=True).click()
     second_id = store.slot_ids[13]
     second = page.locator(f'[data-planning-slot="{second_id}"] button').first
     second.click()
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered · 2 kept')
+    coverage(page, 28, 28, kept=2)
     page.get_by_role('button', name='Adjust schedule', exact=True).click()
     expect(page.locator('#planning-review')).not_to_have_attribute('aria-busy', 'true')
     expect(second).to_have_attribute('aria-label', re.compile('Jules, Keep$'))
     page.get_by_role('button', name='Undo', exact=True).click()
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered · 1 kept')
+    coverage(page, 28, 28, kept=1)
     # Invalid qualification leaves the draft unchanged.
     cashier = page.locator(f'[data-planning-slot="{store.slot_ids[1]}"] button').first
     cashier.click()
@@ -202,7 +214,7 @@ def check_planning(browser, url, artifacts):
     assert snapshot(page) == unchanged
     requests.get_by_role('button', name='Retry exact save', exact=True).click()
     expect(page.locator('#planning-review')).to_contain_text('Approved availability applied')
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered · 0 kept')
+    coverage(page, 28, 28, kept=0)
     assert store.request_writes[-1] == store.request_writes[-2]
     assert not store.writes, 'approval must not publish'
     page.get_by_role('tab', name='Schedule', exact=True).click()
@@ -214,16 +226,16 @@ def check_planning(browser, url, artifacts):
     target.click()
     page.get_by_role('checkbox', name='Keep this placement', exact=True).uncheck()
     page.get_by_role('button', name='Adjust schedule', exact=True).click()
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered · 0 kept')
+    coverage(page, 28, 28, kept=0)
     expect(target).not_to_contain_text('Jesus')
     # Auto off leaves a gap; Undo restores the whole preceding placement transaction.
     page.get_by_role('checkbox', name='Auto-adjust', exact=True).uncheck()
     source = page.locator(f'[data-planning-slot="{source_id}"] button').first
     source.click()
     page.get_by_label('Assign employee', exact=True).select_option('')
-    expect(page.locator('#planning-review')).to_contain_text('27/28 required spots covered')
+    coverage(page, 27, 28)
     page.get_by_role('button', name='Undo', exact=True).click()
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered')
+    coverage(page, 28, 28)
     # Preserve selected data and Team search across view and language changes.
     team_search = page.locator('#planning-team').get_by_role('searchbox')
     team_search.fill('Jules')
@@ -308,23 +320,23 @@ def check_external_and_cancellation(browser, url):
     expect(page.get_by_text('Availability changed.', exact=False)).to_be_visible()
     assert snapshot(page) == before
     page.get_by_role('button', name='Adjust schedule', exact=True).click()
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered')
+    coverage(page, 28, 28)
     expect(source).not_to_contain_text('Jesus')
     # Start a repair and leave the week in the same browser task. The old gap stays a gap.
     page.get_by_role('checkbox', name='Auto-adjust', exact=True).uncheck()
     source.click()
     page.get_by_label('Assign employee', exact=True).select_option('')
-    expect(page.locator('#planning-review')).to_contain_text('27/28 required spots covered')
+    coverage(page, 27, 28)
     old_week = page.locator('[aria-label="Selected week"] p').inner_text()
     page.evaluate('''() => {
       [...document.querySelectorAll('button')].find(b => b.textContent === 'Adjust schedule').click();
       document.querySelector('[aria-label="Next week"]').click();
     }''')
     expect(page.locator('[aria-label="Selected week"] p')).not_to_have_text(old_week)
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered')
+    coverage(page, 28, 28)
     page.get_by_role('button', name='Previous week', exact=True).click()
     expect(page.locator('[aria-label="Selected week"] p')).to_have_text(old_week)
-    expect(page.locator('#planning-review')).to_contain_text('27/28 required spots covered')
+    coverage(page, 27, 28)
     assert not errors, errors
     context.close()
 
@@ -334,7 +346,7 @@ def check_approval_outside_week(browser, url):
     source = page.locator(f'[data-planning-slot="{store.slot_ids[0]}"] button').first
     source.click()
     page.get_by_label('Assign employee', exact=True).select_option('')
-    expect(page.locator('#planning-review')).to_contain_text('27/28 required spots covered')
+    coverage(page, 27, 28)
     page.locator('#planning-team').get_by_role('button', name='Jesus', exact=True).click()
     page.get_by_role('button', name='Record callout / availability request', exact=True).click()
     requests = page.locator('#schedule-requests')
@@ -350,7 +362,7 @@ def check_approval_outside_week(browser, url):
     expect(requests.get_by_text('Server confirmed the request change.', exact=True)).to_be_visible()
     assert store.record['data']['requests'][0]['status'] == 'approved'
     assert snapshot(page) == before
-    expect(page.locator('#planning-review')).to_contain_text('27/28 required spots covered')
+    coverage(page, 27, 28)
     assert not errors, errors
     context.close()
 
@@ -390,14 +402,14 @@ def check_colors_locks_and_same_employee_drop(browser, url, artifacts):
     target_cell.locator('button[aria-pressed]').click()
     page.locator(f'[data-planning-slot="{store.slot_ids[3]}"] button').first.click()
     page.get_by_label('Assign employee', exact=True).select_option('')
-    expect(page.locator('#planning-review')).to_contain_text('27/28 required spots covered')
+    coverage(page, 27, 28)
     with_gap = snapshot(page)
     source.drag_to(target_cell.locator('button').first)
     assert snapshot(page) == with_gap
-    expect(page.locator('#planning-review')).to_contain_text('27/28 required spots covered')
+    coverage(page, 27, 28)
     assert colors() == original_colors
     page.get_by_role('button', name='Next week', exact=True).click()
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered')
+    coverage(page, 28, 28)
     assert colors() == original_colors
     assert not errors, errors
     context.close()
@@ -418,7 +430,7 @@ def check_optional_requests(browser, url):
         target = page.locator(f'[data-planning-slot="{store.slot_ids[4]}"] button').first
         source.drag_to(target)
         expect(target).to_have_attribute('aria-label', re.compile('Jesus, Keep$'))
-        expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered · 1 kept')
+        coverage(page, 28, 28, kept=1)
         assert not store.writes and not store.request_writes
         assert not errors, errors
         context.close()
@@ -426,7 +438,7 @@ def check_optional_requests(browser, url):
     context, page, store, errors = open_planning(browser, url)
     page.locator(f'[data-planning-slot="{store.slot_ids[0]}"] button').first.click()
     page.get_by_label('Assign employee', exact=True).select_option('')
-    expect(page.locator('#planning-review')).to_contain_text('27/28 required spots covered')
+    coverage(page, 27, 28)
     requests = page.locator('#schedule-requests')
     page.get_by_role('tab', name='Requests', exact=True).click()
     requests.get_by_role('button', name='Time off requests', exact=False).click()
@@ -435,7 +447,7 @@ def check_optional_requests(browser, url):
       [...document.querySelectorAll('button')].find(b => b.textContent === 'Adjust schedule').click();
       [...document.querySelectorAll('#schedule-requests button')].find(b => b.textContent === 'Reload requests').click();
     }''')
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered')
+    coverage(page, 28, 28)
     assert not errors, errors
     context.close()
 
@@ -471,14 +483,14 @@ def check_remove_and_refill(browser, url, artifacts):
     cell.locator('button').first.click()
     page.locator(f'#planning-menu-{slot_id}').get_by_role('button', name='Remove from this shift', exact=True).click()
     expect(page.locator('#planning-review')).to_contain_text('Removed.')
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered')
+    coverage(page, 28, 28)
     replacement = cell.get_attribute('data-employee-id')
     assert replacement and replacement != removed, (removed, replacement)
     panel = page.get_by_role('complementary', name='Edit person', exact=True)
     excluded = panel.get_by_role('region', name='Not picked for this shift', exact=True)
     expect(excluded.get_by_role('button', name='Allow again', exact=True)).to_have_count(1)
     page.get_by_role('button', name='Adjust schedule', exact=True).click()
-    expect(page.locator('#planning-review')).to_contain_text('28/28 required spots covered')
+    coverage(page, 28, 28)
     assert cell.get_attribute('data-employee-id') != removed
     page.screenshot(path=str(artifacts / 'planning-remove-refill.png'), full_page=True)
     excluded.get_by_role('button', name='Allow again', exact=True).click()

@@ -98,6 +98,10 @@
   .paper::before, .paper::after { display: none; }
   .theme { color: black; background: white; }
 }
+.tipTrigger { cursor: help; }
+.tipTrigger:hover, .tipTrigger[aria-describedby] { outline: 2px solid var(--cr-black); outline-offset: 1px; }
+.tip { position: fixed; z-index: 70; top: 0; left: 0; width: max-content; max-width: min(380px, calc(100vw - 16px)); padding: 10px 12px; border: 1px solid var(--cr-black); background: white; box-shadow: 0 6px 20px #0004; font-size: 14px; line-height: 1.45; }
+@media print { .tip { display: none; } }
 /* Existing confirmation behavior, with opt-in paper anatomy. */
 .theme dialog { border-radius: 0; border: 1px solid var(--cr-black); box-shadow: 4px 4px 0 white, 5px 5px 0 #555; }
 .theme dialog button { min-height: var(--cr-target); border-radius: 0; }

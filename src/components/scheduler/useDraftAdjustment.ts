@@ -7,7 +7,7 @@ import type { ScheduleAssignment } from '@/lib/scheduler/types'
 import type { TranslationKey } from '@/lib/internal-tools/i18n'
 
 type Prepared = ScheduleAssignment[] | { assignments: ScheduleAssignment[]; exclusions: readonly string[] }
-export type AdjustmentReport = { scope: string; changes: AssignmentChange[]; automaticSlotIds: string[]; limited: boolean; notice: TranslationKey }
+export type AdjustmentReport = { scope: string; changes: AssignmentChange[]; limited: boolean; notice: TranslationKey }
 export default function useDraftAdjustment({ input, contextKey, scope, disabled, onCommit }: {
   input: RepairInput; contextKey: string; scope: string; disabled: boolean
   onCommit: (assignments: ScheduleAssignment[], exclusions: readonly string[]) => void
@@ -42,7 +42,7 @@ export default function useDraftAdjustment({ input, contextKey, scope, disabled,
       const changes = assignmentChanges(current.input.assignments, result.assignments)
       const exclusionsChanged = !Array.isArray(prepared)
       if (changes.length || exclusionsChanged) current.onCommit(result.assignments, exclusions)
-      setReport({ scope: current.scope, changes, automaticSlotIds: result.changes.map(c => c.slotId), limited: result.limited, notice })
+      setReport({ scope: current.scope, changes, limited: result.limited, notice })
     } catch (problem) {
       if (!jobs.current.canCommit(job, latest.current.contextKey)) return
       if (problem instanceof RepairProblem) {

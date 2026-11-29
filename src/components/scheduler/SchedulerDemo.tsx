@@ -210,14 +210,13 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
   // The new layout is the default; Classic is a per-device choice for managers who prefer it.
   const layout = 'workspace' as const
   const [autoAdjust, setAutoAdjust] = useState(true)
-  const [focusEmployeeId, setFocusEmployeeId] = useState<string>()
   const [requestPrefill, setRequestPrefill] = useState<{ id: string; employeeId: string; date: string } | null>(null)
   const [pendingApproval, setPendingApproval] = useState<{ request: ScheduleRequest; week: string; layout: SchedulerLayout } | null>(null)
   const handledApprovals = useRef(new Set<string>())
   const previousRequestRevision = useRef<number | null>(null)
   const [externalAvailability, setExternalAvailability] = useState(false)
   const generationJobs = useRef(new DraftJob())
-  const rulesDisclosure = useRef<HTMLDetailsElement>(null)
+  const [staffPanelRequest, setStaffPanelRequest] = useState<StaffWorkspaceProps['panelRequest']>(null)
   const [isGenerating, setIsGenerating] = useState(false)
   const [lastReport, setLastReport] = useState<GenerationReport | null>(null)
   const reportId = useRef(0)
@@ -1049,16 +1048,8 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
 
   function openEmployeeSettings(showRules = false) {
     changeView('settings')
-    const disclosure = rulesDisclosure.current ?? findElement('scheduler-rules') as HTMLDetailsElement | null
-    if (showRules && disclosure) {
-      disclosure.open = true
-      requestAnimationFrame(() => {
-        disclosure.querySelector('summary')?.focus()
-        disclosure.scrollIntoView({ block: 'start' })
-      })
-    } else {
-      findElement('scheduler-tab-settings')?.focus()
-    }
+    if (showRules) setStaffPanelRequest({ open: 'rules' })
+    else findElement('scheduler-tab-settings')?.focus()
   }
 
   function addEmployeeForSlot(slot?: StaffingSlot) {
@@ -1722,7 +1713,10 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
   }
 
   const staffWorkspace: StaffWorkspaceProps = {
-    focusEmployeeId,
+    panelRequest: staffPanelRequest,
+    scheduleEmployees,
+    slots,
+    assignments,
     employees,
     filteredEmployees,
     statsById: staffStatsById,
@@ -1842,7 +1836,7 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
             onPlace={placeInWorkspace} exclusions={exclusions} onRemove={removeFromWorkspace} onAllow={allowInWorkspace}
             onAdjust={()=>{setExternalAvailability(false);void adjustment.run(input=>input.assignments,true)}}
             onRequest={(employeeId,date)=>{setRequestPrefill({id:crypto.randomUUID(),employeeId,date});changeView('requests',true)}}
-            onEmployee={employeeId=>{setFocusEmployeeId(employeeId);setStaffQuery(employees.find(e=>e.id===employeeId)?.name??'');openEmployeeSettings()}}/>
+            onEmployee={employeeId=>{setStaffQuery(employees.find(e=>e.id===employeeId)?.name??'');openEmployeeSettings();setStaffPanelRequest({open:{employeeId}})}}/>
         </fieldset>
       </section>
       <details className={css.assistant} hidden={tab!=='schedule'} open><summary>{t('planning.ai.title')}</summary>{weekStart&&active&&managerCode&&<ScheduleAssistant key={`${requestStation}:${weekStart}:${session.generation}`}
