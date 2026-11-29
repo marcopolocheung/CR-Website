@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
-import { BLANK_FORMS, NO_FILTER, blankFormHref, filterSavedForms, isFiltered, type SavedFormFilter, type SavedFormRow } from './forms'
+import { BLANK_FORMS, NO_FILTER, SAVED_FORM_TYPES, blankFormHref, blankFormPreview, filterSavedForms, isFiltered, type SavedFormFilter, type SavedFormRow } from './forms'
 
 const DIR = new URL('../../public/internal/forms/', import.meta.url)
 // xlsx and docx are zip containers; PDFs start with %PDF.
@@ -39,4 +39,20 @@ test('saved form search filters by employee, label, type and date range without 
   assert.deepEqual(ids({ type: 'write-up', query: 'nobody' }), [])
   assert.equal(isFiltered(NO_FILTER), false)
   assert.equal(isFiltered({ ...NO_FILTER, to: '2026-10-09' }), true)
+})
+
+test('every blank form has a preview, and every digital form type can be started from one', () => {
+  const previews = readdirSync(new URL('../../public/internal/form-previews/', import.meta.url)).sort()
+  assert.deepEqual(previews, BLANK_FORMS.map(f => `${f.file}.webp`).sort())
+  assert.equal(blankFormPreview('/chinarose', 'new-hire.pdf'), '/chinarose/internal/form-previews/new-hire.pdf.webp')
+  assert.deepEqual(BLANK_FORMS.flatMap(f => f.digital ?? []).sort(), [...SAVED_FORM_TYPES].sort())
+})
+
+test('a store filter never guesses the store of a saved write-up', () => {
+  const rows: SavedFormRow[] = [
+    { type: 'write-up', id: 'a', date: '2026-10-10', employee: 'Dana', label: '' },
+    { type: 'injury-report', id: 'b', date: '2026-10-09', employee: 'Carl', label: '', store: 'CR3' },
+  ]
+  assert.deepEqual(filterSavedForms(rows, { ...NO_FILTER, store: 'CR3' }).map(r => r.id), ['b'])
+  assert.deepEqual(filterSavedForms(rows, { ...NO_FILTER, query: '2026-10-10' }).map(r => r.id), ['a'])
 })

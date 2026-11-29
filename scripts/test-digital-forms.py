@@ -35,8 +35,10 @@ with sync_playwright() as p:
         page.locator('#form-draft-date').fill(f'2026-11-0{index}')
         page.locator('#form-draft-preparer').fill('Acceptance manager')
 
-    page.goto(base + '/internal/forms')
+    page.goto(base + '/internal/forms#saved')
     unlock()
+    saved_rows = page.locator('tbody tr[data-form-status=saved]')
+    draft_rows = page.locator('tbody tr[data-form-status=draft]')
     cases = [('injury-report', 'injury report'), ('customer-complaint', 'customer complaint'),
              ('payroll-change-request', 'payroll change request'), ('pay-rate-increase', 'pay rate increase application')]
     for index, (kind, title) in enumerate(cases, 1):
@@ -92,8 +94,10 @@ with sync_playwright() as p:
             if route.request.method == 'GET': route.fulfill(status=200, json={'forms': []}, headers={'access-control-allow-origin': '*'})
             else: route.continue_()
         if index == 1: page.route(api + '/api/forms', stale_list)
-        page.get_by_role('button', name='Back to saved forms', exact=True).click()
-        expect(page.get_by_text(f'Showing {index} of {index}', exact=True)).to_be_visible()
+        page.get_by_role('button', name='Back to drafts & saved', exact=True).click()
+        # The original injury draft, resumed as a copy, stays unfinished on the device and is listed too.
+        expect(page.get_by_text(f'Showing {index + 1} of {index + 1}', exact=True)).to_be_visible()
+        expect(saved_rows).to_have_count(index); expect(draft_rows).to_have_count(1)
         expect(page.get_by_role('button', name='New form', exact=True)).to_be_enabled()
         if index == 1: page.unroute(api + '/api/forms', stale_list)
         assert page.evaluate('document.documentElement.scrollWidth') <= 375
@@ -105,9 +109,11 @@ with sync_playwright() as p:
     assert result.status == 201
     created.append({'type': 'write-up', 'id': result.json()['id']})
     page.reload(); unlock()
-    expect(page.get_by_text('Showing 5 of 5', exact=True)).to_be_visible()
-    page.get_by_label('Search name, label or store', exact=True).fill('cr2')
-    expect(page.get_by_text('Showing 2 of 5', exact=True)).to_be_visible()
+    expect(page.get_by_text('Showing 6 of 6', exact=True)).to_be_visible()
+    expect(saved_rows).to_have_count(5); expect(draft_rows).to_have_count(1)
+    page.get_by_label('Search person, label, preparer, store or date', exact=True).fill('cr2')
+    expect(page.get_by_text('Showing 3 of 6', exact=True)).to_be_visible()
+    expect(saved_rows).to_have_count(2); expect(draft_rows).to_have_count(1)
     page.get_by_role('button', name='Clear filters', exact=True).click()
     assert page.evaluate('document.documentElement.scrollWidth') <= 375
 
@@ -130,7 +136,8 @@ with sync_playwright() as p:
     page.unroute(target, fail_once)
     dialog.get_by_role('button', name='Delete', exact=True).click()
     expect(dialog).not_to_be_visible()
-    expect(page.get_by_text('Showing 4 of 4', exact=True)).to_be_visible()
+    expect(page.get_by_text('Showing 5 of 5', exact=True)).to_be_visible()
+    expect(saved_rows).to_have_count(4); expect(draft_rows).to_have_count(1)
     assert page.request.get(target, headers=HEADERS).status == 404
 
     # Delete the remaining saved types from their table rows.
@@ -141,10 +148,12 @@ with sync_playwright() as p:
         page.get_by_role('button', name=f'Delete {title} for {person}, {date}', exact=True).click()
         dialog.get_by_role('button', name='Delete', exact=True).click()
         expect(dialog).not_to_be_visible()
-    expect(page.get_by_text('No forms saved yet.', exact=True)).to_be_visible()
-    # A fresh session sees the same empty server list; every old record returns 404.
+    expect(page.get_by_text('Showing 1 of 1', exact=True)).to_be_visible()
+    expect(saved_rows).to_have_count(0); expect(draft_rows).to_have_count(1)
+    # A fresh session sees no saved forms, only the device draft; every old record returns 404.
     page.reload(); unlock()
-    expect(page.get_by_text('No forms saved yet.', exact=True)).to_be_visible()
+    expect(page.get_by_text('Showing 1 of 1', exact=True)).to_be_visible()
+    expect(saved_rows).to_have_count(0); expect(draft_rows).to_have_count(1)
     for record in created:
         collection = 'writeups' if record['type'] == 'write-up' else 'forms'
         assert page.request.get(f'{api}/api/{collection}/{record["id"]}', headers=HEADERS).status == 404

@@ -85,26 +85,26 @@ with sync_playwright() as p:
     for path,current in routes:
         visit(page,path)
         expect(page.locator('[data-internal-shell]')).to_be_visible()
-        assert page.locator('[data-shell-chrome] nav a').count()==7  # Step 14a added Files (owner-approved)
+        assert page.locator('[data-shell-chrome] nav a').count()==6  # Files is now a tab in Forms (owner-approved 2026-11-29)
         if current:selected(page,current)
         else:assert page.locator('[data-shell-chrome] [aria-current=page]').count()==0
         assert 'CHINA ROSE' in page.locator('[data-shell-chrome]').first.inner_text()
         expect(page.locator('[data-shell-lock]')).to_be_disabled()
         if current != 'inventory' and '#comparison' not in path:
             assert 'CR3' not in context_line(page).inner_text()
-    record('direct routes', 'Nine route/hash/HTML/slash variants open with seven real labelled destinations; current-page state correct; QR/gallery do not falsely select another task; no invented global store')
+    record('direct routes', 'Nine route/hash/HTML/slash variants open with six real labelled destinations; current-page state correct; QR/gallery do not falsely select another task; no invented global store')
     # Activate every internal destination with native keyboard and pointer links.
     for mode in ('keyboard','pointer'):
         visit(page,'/internal')
-        for item in ('cash','reports','inventory','forms','files','dashboard'):
+        for item in ('cash','reports','inventory','forms','dashboard'):
             if mode=='keyboard':nav(page,item).focus();page.keyboard.press('Enter')
             else:nav(page,item).click()
-            expected = {'cash':'/internal/bookkeeping#cash-out','reports':'/internal/reports','inventory':'/internal/inventory','forms':'/internal/forms','files':'/internal/files','dashboard':'/internal'}[item]
+            expected = {'cash':'/internal/bookkeeping#cash-out','reports':'/internal/reports','inventory':'/internal/inventory','forms':'/internal/forms','dashboard':'/internal'}[item]
             expect(page).to_have_url(re.compile(re.escape(expected)+'$'))
             page.wait_for_load_state('networkidle');expect(page.locator('[data-shell-ready=true]')).to_be_visible();selected(page,item)
             expect(page.locator('h1:visible').first).to_be_visible()
         shot(page,'dashboard-'+mode)
-    record('destinations', 'Cash/Reports/Inventory/Forms/Files/Dashboard navigated by keyboard and mouse with nonblank workspaces; each includes a way home')
+    record('destinations', 'Cash/Reports/Inventory/Forms/Dashboard navigated by keyboard and mouse with nonblank workspaces; each includes a way home')
     # Help is a native modal with Escape/return focus, language stays at the same header location.
     page.get_by_role('button',name='Help',exact=True).click()
     expect(page.get_by_role('dialog')).to_be_visible();page.keyboard.press('Escape')
@@ -189,7 +189,7 @@ with sync_playwright() as p:
         assert TOKEN not in page.evaluate('JSON.stringify({...localStorage,...sessionStorage})')
         ctx.close()
 
-    ctx,page=workspace(375,True);visit(page,'/internal/forms');unlock(page)
+    ctx,page=workspace(375,True);visit(page,'/internal/forms#saved');unlock(page)
     page.get_by_role('button',name='New form',exact=True).click();page.locator('[data-forms-new-type=write-up]').click()
     page.locator('#form-draft-store').select_option('CR2');page.locator('#form-draft-date').fill('2026-11-09');page.locator('#form-draft-preparer').fill('Form fixture')
     page.get_by_role('button',name='Start new draft',exact=True).click()

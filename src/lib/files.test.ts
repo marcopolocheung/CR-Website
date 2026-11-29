@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { decodeMeta, encodeMeta, fileName, folderPath, labelsList, linkKey, mediaType, parseLinkKey, sha256Hex, validFileChange, validFileMeta, MAX_BYTES } from './files'
+import { decodeMeta, encodeMeta, fileKind, fileName, folderPath, labelsList, linkKey, mediaType, parseLinkKey, sha256Hex, validFileChange, validFileMeta, MAX_BYTES } from './files'
 
 const base = { operationId: 'op-1', baseRevision: 0, versionId: 'ver_12345678-aaaa', name: 'Order.xlsx', folder: 'Ordering', labels: ['Weekly'], links: [], addedBy: 'Maria', sha256: 'a'.repeat(64), size: 10 }
 
@@ -42,4 +42,9 @@ test('changes are update, trash or restore only', () => {
 
 test('sha256Hex matches a known digest', async () => {
   assert.equal(await sha256Hex(new TextEncoder().encode('abc').buffer as ArrayBuffer), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+})
+
+test('file colors: PDF red, Word blue, Excel green, everything else gray', () => {
+  const kinds = ['a.PDF', 'a.docx', 'a.doc', 'a.xlsx', 'a.xls', 'a.csv', 'a.jpg', 'noext'].map(fileKind)
+  assert.deepEqual(kinds, ['pdf', 'word', 'word', 'excel', 'excel', 'other', 'other', 'other'])
 })

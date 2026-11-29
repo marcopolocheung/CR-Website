@@ -45,6 +45,11 @@ export function extension(name: string): keyof typeof FILE_TYPES | null {
   const ext = name.toLowerCase().match(/\.([a-z0-9]+)$/)?.[1]
   return ext && ext in FILE_TYPES ? ext as keyof typeof FILE_TYPES : null
 }
+/** Color group for file badges: PDF red, Word blue, Excel green, everything else (CSV and photos too) gray. */
+export function fileKind(name: string): 'pdf' | 'word' | 'excel' | 'other' {
+  const ext = extension(name)
+  return ext === 'pdf' ? 'pdf' : ext === 'doc' || ext === 'docx' ? 'word' : ext === 'xls' || ext === 'xlsx' ? 'excel' : 'other'
+}
 export function mediaType(name: string): string | null {
   const ext = extension(name)
   return ext ? FILE_TYPES[ext] : null

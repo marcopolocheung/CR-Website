@@ -60,7 +60,7 @@ def review(page):
     page.get_by_role('button', name='Review form', exact=True).click()
     expect(page.locator('[data-form-review]')).to_be_visible()
 def resume(page, row=None, preparer='Resume manager'):
-    action = (row or library(page, 'drafts')).get_by_role('button', name='Resume as a copy', exact=True).first
+    action = (row or library(page, 'saved')).get_by_role('button', name='Resume as a copy', exact=True).first
     action.click()
     dialog = page.get_by_role('dialog')
     if dialog.is_visible():
@@ -81,7 +81,7 @@ def pdf(page, name):
 
 with sync_playwright() as p:
     browser = p.chromium.launch(headless=True, args=['--remote-debugging-port=9346'])
-    def workspace(path='/internal/forms', seeded=True):
+    def workspace(path='/internal/forms#saved', seeded=True):
         ctx = browser.new_context(viewport={'width': 1440, 'height': 1000}, reduced_motion='reduce', accept_downloads=True)
         ctx.add_init_script('window.print=()=>window.dispatchEvent(new Event("beforeprint"))')
         state = {'writeups': {'oldwriteup': copy.deepcopy(OLD), 'otherwrite': copy.deepcopy(OTHER)} if seeded else {}, 'forms': {}, 'writes': [], 'hold': [], 'list_mode': 'ok', 'detail_mode': 'ok', 'save_mode': 'ok', 'label_mode': 'ok', 'delete_mode': 'ok', 'auth': True, 'sequence': 0}
@@ -297,10 +297,10 @@ with sync_playwright() as p:
     new_form(page, 'write-up', preparer='Retained draft manager')
     field(page, 'employee').fill('Retained unsaved person'); field(page, 'incident').fill('Retained raw 3/4 text\nSecond line')
     before = drafts(page); puts = len(state['writes'])
-    nav(page, 'drafts'); expect(library(page, 'drafts')).to_be_visible()
-    expect(library(page, 'drafts')).to_contain_text('Retained draft manager')
+    nav(page, 'saved'); expect(library(page, 'saved')).to_be_visible()
+    expect(library(page, 'saved')).to_contain_text('Retained draft manager')
     nav(page, 'blank'); expect(library(page, 'blank')).to_be_visible()
-    page.go_back(); expect(library(page, 'drafts')).to_be_visible()
+    page.go_back(); expect(library(page, 'saved')).to_be_visible()
     page.go_forward(); expect(library(page, 'blank')).to_be_visible()
     page.locator('[data-forms-return-draft]').click()
     expect(field(page, 'incident')).to_have_value('Retained raw 3/4 text\nSecond line')
@@ -308,22 +308,22 @@ with sync_playwright() as p:
     note('Active draft values and byte-identical device copies survive library navigation, Back/Forward and Return to draft without POSTs')
 
     # Cross-type draft discovery, recovery bytes and copied resume identity.
-    nav(page, 'drafts')
+    nav(page, 'saved')
     values = drafts(page); source_key = next(key for key, raw in values.items() if json.loads(raw)['preparer'] == 'Retained draft manager')
     corrupt_key = source_key.rsplit(':', 1)[0] + ':corrupt-fixture'
     raw = '{broken original form bytes'
     page.evaluate('([k,v])=>localStorage.setItem(k,v)', [corrupt_key, raw])
-    page.get_by_role('button', name='Refresh drafts', exact=True).click()
-    library(page,'drafts').locator('[data-form-draft-recovery] > summary').click()
-    expect(library(page, 'drafts')).to_contain_text('cannot be resumed')
-    recovery = library(page, 'drafts').locator('li').filter(has_text=re.compile('cannot be resumed', re.I)).first
+    page.get_by_role('button', name='Refresh list', exact=True).click()
+    library(page,'saved').locator('[data-form-draft-recovery] > summary').click()
+    expect(library(page, 'saved')).to_contain_text('cannot be resumed')
+    recovery = library(page, 'saved').locator('li').filter(has_text=re.compile('cannot be resumed', re.I)).first
     with page.expect_download() as dl:
         recovery.get_by_role('button', name='Download original source', exact=True).click()
     assert Path(dl.value.path()).read_text() == raw
     assert page.evaluate('k=>localStorage.getItem(k)', corrupt_key) == raw
     # Reload clears in-memory access/editor, but local form work remains discoverable.
-    page.reload(); unlock(page); nav(page, 'drafts')
-    row = library(page, 'drafts').locator('li').filter(has_text='Retained draft manager').first
+    page.reload(); unlock(page); nav(page, 'saved')
+    row = library(page, 'saved').locator('tbody tr').filter(has_text='Retained draft manager').first
     resume(page, row, 'Copied resume manager')
     expect(field(page, 'employee')).to_have_value('Retained unsaved person')
     expect(field(page, 'incident')).to_have_value('Retained raw 3/4 text\nSecond line')
@@ -390,7 +390,7 @@ with sync_playwright() as p:
         page.set_viewport_size({'width': width, 'height': 1000})
         if width == 320:
             page.get_by_role('button', name='Español', exact=True).click(); page.evaluate('document.documentElement.style.fontSize="32px"')
-        for name in ('saved', 'drafts', 'blank'):
+        for name in ('saved', 'files', 'blank'):
             nav(page, name)
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), (width, name)
             page.evaluate('window.scrollTo(0,0)'); page.screenshot(path=str(ART/(name+'-'+label+'.png')), full_page=True)
@@ -443,7 +443,7 @@ with sync_playwright() as p:
     held=state['hold'].pop();assert held[1]=='post'
     assert len([write for write in state['writes'] if write['method']=='POST'])==1
     nav(page,'saved');state['auth']=False
-    page.get_by_role('button',name='Refresh saved forms',exact=True).click()
+    page.get_by_role('button',name='Refresh list',exact=True).click()
     expect(page.locator('#cashout-code:visible')).to_be_visible()
     state['auth']=True;state['save_mode']='ok';unlock(page)
     held[0].fulfill(status=201,json=held[2],headers=cors)
@@ -473,10 +473,11 @@ with sync_playwright() as p:
     note('Every newly saved draft identity requires a fresh explicit acknowledgement before creating another immutable record')
 
     # Direct hashes and compatibility entry points do not create records.
-    for path, expected in (('/internal/forms', 'saved'), ('/internal/forms/#drafts', 'drafts'), ('/internal/forms.html#blank', 'blank'), ('/internal/forms/#unknown', 'saved')):
+    for path, expected in (('/internal/forms', 'blank'), ('/internal/forms/#saved', 'saved'), ('/internal/forms/#drafts', 'saved'), ('/internal/forms.html#blank', 'blank'), ('/internal/forms/#unknown', 'blank')):
         direct_ctx, direct_page, direct_state, _ = workspace(path, False)
         if expected != 'blank': unlock(direct_page)
         expect(library(direct_page, expected)).to_be_visible()
+        if path.endswith('#drafts'): expect(direct_page.locator('[data-forms-status=draft]')).to_have_attribute('aria-pressed', 'true')
         assert not direct_state['writes']
         direct_ctx.close()
     note('Extensionless/slash/.html and direct Saved/Drafts/Blank/unknown hashes initialize without mutations')

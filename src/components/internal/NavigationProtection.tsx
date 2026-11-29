@@ -91,6 +91,12 @@ export default function NavigationProtection({ children }: { children: React.Rea
       if (target.origin === location.origin && target.pathname === location.pathname && target.search === location.search) {
         // Re-selecting the active task must not reload the memory-only session.
         if (target.hash === location.hash && anchor.dataset.localView !== 'true') { event.preventDefault(); event.stopImmediatePropagation() }
+        // Browsers reload the page when a link only drops the hash, which would lock the session too.
+        else if (!target.hash && location.hash) {
+          event.preventDefault(); event.stopImmediatePropagation()
+          history.pushState(history.state, '', target.href)
+          window.dispatchEvent(new HashChangeEvent('hashchange'))
+        }
         return
       }
       const normalized = target.pathname.replace(/\.html$/, '').replace(/\/$/, '')

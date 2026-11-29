@@ -58,7 +58,7 @@ with sync_playwright() as p:
     employee = lambda: page.locator('[data-form-editor] #form-field-employee')
     incident = lambda: page.locator('[data-form-editor] #form-field-incident')
 
-    page.goto(base + '/internal/forms')
+    page.goto(base + '/internal/forms#saved')
     unlock()
 
     # Scenario 1: drafts are scoped by store, date and form type; another employee's draft is never mixed in.
@@ -103,7 +103,8 @@ with sync_playwright() as p:
     expect(employee()).to_have_value('Ana López')
     expect(incident()).to_have_value('Llegó tarde.\nSecond line')
     incident().fill('Llegó tarde.\nSecond line\nThird line')
-    page.evaluate("() => { const a = document.createElement('a'); a.href = '/scheduler-demo'; a.textContent = 'Leave fixture'; document.body.append(a) }")
+    # The schedule opens inside the shared shell and keeps the draft mounted, so leave for a public page.
+    page.evaluate("() => { const a = document.createElement('a'); a.href = '/menu'; a.textContent = 'Leave fixture'; document.body.append(a) }")
     page.get_by_role('link', name='Leave fixture', exact=True).click()
     dialog = page.get_by_role('dialog')
     expect(dialog).to_contain_text('Your work has a copy on this device')
@@ -119,7 +120,7 @@ with sync_playwright() as p:
 
     # Second tab edits its own copy; the first tab's fields are not replaced.
     other = context.new_page(); other.on('pageerror', lambda e: errors.append(str(e)))
-    other.goto(base + '/internal/forms'); other.wait_for_load_state('networkidle')
+    other.goto(base + '/internal/forms#saved'); other.wait_for_load_state('networkidle')
     other.locator('#cashout-code').fill(TOKEN); other.get_by_role('button', name='Unlock', exact=True).click()
     other.get_by_role('button', name='New form', exact=True).click();other.locator('[data-forms-new-type=write-up]').click()
     other.locator('#form-draft-store').select_option('CR2'); other.locator('#form-draft-date').fill('2026-10-20'); other.locator('#form-draft-preparer').fill('Tab two')
@@ -178,7 +179,7 @@ with sync_playwright() as p:
     assert page.locator('[data-form-record] [data-form-content] input,[data-form-record] [data-form-content] textarea').count()==0
     dana = [json.loads(d['raw']) for d in drafts() if d['raw'].startswith('{') and 'Dana' in d['raw']]
     assert len(dana) == 1 and dana[0]['payload']['savedId'] == 'saved00001', dana
-    page.get_by_role('button', name='Back to saved forms', exact=True).click()
+    page.get_by_role('button', name='Back to drafts & saved', exact=True).click()
     choose('CR2', '2026-10-20', 'Manager E')
     resume = page.locator('[data-form-editor] li', has_text='Preparer: Manager D').get_by_role('button', name='Resume as a copy', exact=True)
     resume.click()

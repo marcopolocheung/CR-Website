@@ -1,5 +1,4 @@
-.workspace { margin: clamp(12px, 2vw, 24px); }
-.workspace h1 { font-size: 2.5rem; }
+.workspace { margin: 0 10px 12px 0; }
 .workspace h2 { font-size: 1.8rem; margin: 0; }
 .workspace h3 { font-size: 1.3rem; margin: 20px 0 8px; }
 .workspace input:not([type=checkbox]), .workspace select { min-height: 48px; border: 1px solid var(--cr-control); border-radius: 0; width: 100%; padding: 8px; font-size: 1rem; min-width: 0; max-width: 100%; background: var(--cr-paper, #fff); }

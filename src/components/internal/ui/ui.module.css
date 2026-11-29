@@ -11,6 +11,10 @@
   --cr-muted: #525252;
   --cr-line: #d4d4d4;
   --cr-control: #737373;
+  --cr-file-pdf: #b3261e;
+  --cr-file-word: #1a5fb4;
+  --cr-file-excel: #1b7a43;
+  --cr-file-other: #5f6368;
   --cr-body: var(--cr-body-font), Arial, sans-serif;
   --cr-display: var(--cr-display-font), Georgia, serif;
   --cr-number: var(--cr-body-font), Arial, sans-serif;

@@ -1,6 +1,5 @@
 // Company Files library (Step 14a). Names, folders, labels and filenames stay verbatim; only screen copy is translated.
 export const filesEnglish = {
-  'shell.files': 'Files',
   'files.title': 'Files', 'files.filters': 'Filter files', 'files.search': 'Search by name', 'files.store': 'Store',
   'files.bothStores': 'CR2 + CR3', 'files.label': 'Label', 'files.anyLabel': 'Any label', 'files.showTrash': 'Show trash',
   'files.upload': 'Upload file', 'files.uploadTitle': 'Upload a file', 'files.allowed': 'Excel, CSV, PDF, Word or photos, up to {size}. Company files only; no ID, bank or medical documents.',
@@ -28,7 +27,6 @@ export const filesEnglish = {
   'files.error.unavailable': 'Could not reach file storage. Your file was not confirmed; try again.',
 } as const
 export const filesSpanish: Record<keyof typeof filesEnglish, string> = {
-  'shell.files': 'Archivos',
   'files.title': 'Archivos', 'files.filters': 'Filtrar archivos', 'files.search': 'Buscar por nombre', 'files.store': 'Tienda',
   'files.bothStores': 'CR2 + CR3', 'files.label': 'Etiqueta', 'files.anyLabel': 'Cualquier etiqueta', 'files.showTrash': 'Ver papelera',
   'files.upload': 'Subir archivo', 'files.uploadTitle': 'Subir un archivo', 'files.allowed': 'Excel, CSV, PDF, Word o fotos, hasta {size}. Solo archivos de la empresa; nada de identificaciones, bancos ni documentos médicos.',

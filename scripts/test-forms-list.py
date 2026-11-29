@@ -45,18 +45,18 @@ with sync_playwright() as p:
         context.route('http://127.0.0.1:8787/**', api)
         context.route('https://*.workers.dev/**', lambda route: (errors.append('remote ' + route.request.url), route.abort()))
         page = context.new_page(); page.on('pageerror', lambda e: errors.append(str(e)))
-        page.goto(base + '/internal/forms')
+        page.goto(base + '/internal/forms#saved')
         page.locator('#cashout-code').fill(TOKEN)
         page.get_by_role('button', name='Unlock', exact=True).click()
         expect(page.get_by_text(f'Showing {len(mode["rows"])} of {len(mode["rows"])}',exact=True)).to_be_visible()
         return context, page
     def employees(page):
-        return [c.strip() for c in page.locator('tbody tr td:nth-child(3)').evaluate_all('cells => cells.map(c => c.firstChild.textContent)')]
+        return [c.strip() for c in page.locator('tbody tr td:nth-child(4)').evaluate_all('cells => cells.map(c => c.firstChild.textContent)')]
 
     # Scenario 1: filters by employee, label, type and date keep labels and server order.
     context, page = session({'width': 768, 'height': 1024}, True)
     assert employees(page) == ['Dana', 'Ana López', 'Carl', 'Ana López']
-    search = page.get_by_label('Search name, label or store', exact=True)
+    search = page.get_by_label('Search person, label, preparer, store or date', exact=True)
     search.fill('ana lopez')
     expect(page.get_by_text('Showing 2 of 4')).to_be_visible()
     assert employees(page) == ['Ana López', 'Ana López']
@@ -73,8 +73,8 @@ with sync_playwright() as p:
 
     # Scenario 2: no matches is distinct from no records and from a failed load.
     search.fill('nobody')
-    expect(page.get_by_text('No saved forms match these filters.')).to_be_visible()
-    expect(page.get_by_text('No forms saved yet.')).to_have_count(0)
+    expect(page.get_by_text('No forms match these filters.')).to_be_visible()
+    expect(page.get_by_text('No saved forms or drafts yet.')).to_have_count(0)
     page.get_by_role('button', name='Clear filters', exact=True).click()
     expect(search).to_be_focused()
     expect(search).to_have_value('')
@@ -86,9 +86,9 @@ with sync_playwright() as p:
     expect(page.locator('#forms-label')).to_have_value('First warning')
     # A failed refresh keeps the last list visible and offers a retry instead of saying there are none.
     mode['fail'] = True
-    page.get_by_role('button', name='Back to saved forms', exact=True).click()
+    page.get_by_role('button', name='Back to drafts & saved', exact=True).click()
     expect(page.get_by_text('Could not load saved forms. Your filters are kept.')).to_be_visible()
-    expect(page.get_by_text('No forms saved yet.')).to_have_count(0)
+    expect(page.get_by_text('No saved forms or drafts yet.')).to_have_count(0)
     assert employees(page) == ['Dana', 'Ana López', 'Carl', 'Ana López']
     mode['fail'] = False
     page.get_by_role('button', name='Try again', exact=True).click()
@@ -97,7 +97,7 @@ with sync_playwright() as p:
     expect(target).to_be_enabled()
     target.focus(); page.keyboard.press('Enter')
     expect(page.locator('[data-form-record]')).to_contain_text('Record analopez02')
-    box = page.get_by_role('button', name='Back to saved forms', exact=True).bounding_box()
+    box = page.get_by_role('button', name='Back to drafts & saved', exact=True).bounding_box()
     assert box['height'] >= 44, box
     context.close()
 
@@ -111,20 +111,20 @@ with sync_playwright() as p:
     # Empty store, and a first load that fails, at phone width in Spanish.
     mode['rows'] = []
     context, page = session({'width': 375, 'height': 812}, True)
-    expect(page.get_by_text('No forms saved yet.')).to_be_visible()
+    expect(page.get_by_text('No saved forms or drafts yet.')).to_be_visible()
     page.get_by_role('button', name='Español', exact=True).click()
-    expect(page.get_by_text('Todavía no hay formularios guardados.')).to_be_visible()
+    expect(page.get_by_text('Todavía no hay formularios guardados ni borradores.')).to_be_visible()
     assert page.evaluate('document.documentElement.scrollWidth') <= 375, 'Horizontal scroll at 375px'
     context.close()
     mode['fail'] = True
     context = browser.new_context(viewport={'width': 375, 'height': 812}, has_touch=True)
     context.route('http://127.0.0.1:8787/**', api)
     page = context.new_page(); page.on('pageerror', lambda e: errors.append(str(e)))
-    page.goto(base + '/internal/forms')
+    page.goto(base + '/internal/forms#saved')
     page.locator('#cashout-code').fill(TOKEN)
     page.get_by_role('button', name='Unlock', exact=True).click()
     expect(page.get_by_text('Could not load saved forms. Your filters are kept.')).to_be_visible()
-    expect(page.get_by_text('No forms saved yet.')).to_have_count(0)
+    expect(page.get_by_text('No saved forms or drafts yet.')).to_have_count(0)
     context.close()
 
     assert not errors, errors
