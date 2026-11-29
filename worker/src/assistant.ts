@@ -96,6 +96,9 @@ export function cashContext(days: CashoutDay[]) {
         const { saved, compared, difference, ...counts } = summarize(list)
         return [store, { daysSaved: saved, daysCompared: compared, ...counts, totalZDifference: money(difference) }]
       })),
+      // Code picks these days because the model also listed $0.00 days. A day without a Z report has no difference, so it's left out.
+      zDifferenceDays: Object.fromEntries(stores.map(([store, list]) => [store, list.filter(f => f.difference)
+        .sort((a, b) => a.date.localeCompare(b.date)).map(f => ({ date: shortDate(f.date), difference: money(f.difference) }))])),
       // over/short/even count drawers; days counts each compared date once, even with an AM and a PM drawer.
       byCashier: Object.fromEntries(cashiers.map(([name, list]) => {
         const { over, short, even, difference } = summarize(list)
@@ -135,6 +138,7 @@ The data only covers the dates provided (about the last 30 days); older sheets a
 A Z difference (the store's day against its Z report) and a drawer difference (one cashier's drawer against Toast) are separate measures. Say which one each amount is. The sheets don't record why an amount is over or short. If asked about a cause, give the figures and say the sheets can't show whether it was the cause.
 A question about a store being over or short means its Z differences, unless it asks about cashiers or drawers.
 Totals cover all the dates provided. byStore.daysCompared counts only days with a Z report: when it is less than daysSaved, say how many days had no Z report. byCashier.days counts compared dates; its over, short and even count drawers.
+zDifferenceDays lists each store's days whose Z difference isn't $0.00. To say which days had a Z difference, or were over, short or off, name only days from zDifferenceDays and pick a "z" figure with its store and date for each day you name. An empty list means none of that store's compared days had a difference. Days without a Z report aren't in it, but they aren't $0.00.
 Use these totals when they answer the question. Don't add or subtract numbers yourself; for a shorter period, list each day's figure instead.
 Report figures and dates only. Do not judge whether an amount is acceptable, accuse anyone, or invent rules or thresholds.
 language: the language the question is written in. Set it first, then write the whole answer in that language. Only when it is "Spanish", use "diferencia Z", "diferencia de caja", "sobrante" (over) and "faltante" (short), and write dates like "25 de noviembre". Write the answer in a few short sentences or a short list, and say which dates your answer covers.

@@ -39,10 +39,19 @@ The test used the real model (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`) with m
 
 - **Covered:** call-outs, swaps, follow-ups such as "PM" and "And Sunday?", a schedule and cash request in one message, hours questions, Spanish, no station open, off-topic messages, and not repeating an earlier change.
 - **Fixed:** a cash question could lose its date. The AI now picks the date from a list, and code checks it and adds it.
-- **Not fixed:** "Which days had a Z difference?" listed days with a $0.00 difference. This answer comes from the existing cash instructions. The figures shown under the answer come from the saved sheets. One option is to have code find the days with a difference and give that list to the AI. That would change the cash data sent to the AI, so it needs approval and another live test.
+- **Not fixed here:** "Which days had a Z difference?" listed days with a $0.00 difference. The follow-up below fixes it.
 - **Ambiguous:** "Are we short on Friday?" was read as a cash question.
 - **Speed:** the median was 3.2–4.1 seconds, and the slowest took 9.9 seconds. Cash questions make two AI calls.
 - **Key handling:** in the first run, the AI token was briefly visible in this computer's process list as a command argument. It wasn't printed or saved. The second run passed it privately.
+
+## Follow-up: Z-difference days
+
+The owner approved this fix in its own PR (`claude/z-difference-days`) and another small live test. This changes the cash data and instructions used by both the chat and the older `/api/assistant/cash` route. The sections above describe the chat before this fix.
+
+- Code now lists each store's days whose Z difference isn't $0.00 (`totals.zDifferenceDays`). The cash instructions say to name only those days and pick their figures. Days without a Z report are left out, because a missing report isn't $0.00. The existing totals are unchanged.
+- **Live test:** 5 AI calls with made-up cash. All 5 answers were correct: the original question, which days one store was short, Z differences in Spanish, a store with no over days, and a normal one-day question. The check compared the dates in each answer and the figures shown. For "Was CR3 over on any day?", the correct answer was no. The check flagged its figure, which showed CR3's real -$5.00 (short) day and doesn't contradict the answer. No more live calls are approved.
+- **Not fixed:** none of the three answers about several days mentioned that Nov 25 had no Z report. "CR3 was not over on any day" therefore sounds more certain than it should. The AI is told to mention missing reports but doesn't always do it. Code could show those days under the answer instead.
+- **Checks:** the new unit test failed first, then passed. `npm run check:full`: 518 passed, 0 failed. `worker/dashboard.js` was rebuilt and matches the source. The site code didn't change, so browser tests weren't rerun.
 
 ## Tests
 
