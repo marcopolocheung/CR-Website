@@ -1,4 +1,4 @@
-.workspace { max-width: 68rem; margin: 24px 9px 24px 0; }
+.workspace { margin: clamp(12px, 2vw, 24px); }
 .workspace h1 { font-size: 2.5rem; }
 .workspace h2 { font-size: 2rem; }
 .workspace h3 { font-size: 1.6rem; }

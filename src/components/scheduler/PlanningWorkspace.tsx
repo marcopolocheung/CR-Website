@@ -16,6 +16,7 @@ import RoleBadge from './RoleBadge'
 import { DayHoursControl } from './SpecialHours'
 import css from './planning.module.css'
 import { useSchedulerText } from './useSchedulerText'
+import useMovablePanel from './useMovablePanel'
 import { useWorkspaceVisible } from '@/components/internal/WorkspaceVisibility'
 
 function LockIcon({ locked }: { locked: boolean }) {
@@ -28,6 +29,14 @@ function PeriodIcon({ period }: { period: 'AM' | 'PM' }) {
     {period === 'AM' ? <><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.5 1.5M17.5 17.5 19 19M5 19l1.5-1.5M17.5 6.5 19 5" /></> : <path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z" />}
   </svg>
 }
+
+function GripIcon() {
+  return <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" />
+  </svg>
+}
+/** The panel opens on the left for these days, so it never covers the spot that was clicked. */
+const LATE_DAYS = DAYS.slice(4)
 
 export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy, disabled, report, error, onPlace, exclusions, onRemove, onAllow, onRequest, onEmployee, onAdjust }: {
   data: ScheduleWorkspaceProps; locale: Locale; auto: boolean; onAuto: (value: boolean) => void; busy: boolean; disabled: boolean
@@ -47,6 +56,7 @@ export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy,
   const [personId, setPersonId] = useState<string | null>(null)
   const [menu, setMenu] = useState<string | null>(null)
   const [moving, setMoving] = useState<{ employeeId: string; fromSlotId?: string } | null>(null)
+  const [showFixes, setShowFixes] = useState(false)
   const [query, setQuery] = useState('')
   const [selectedDate, setSelectedDate] = useState('')
   const drag = useRef<typeof moving>(null)
@@ -55,7 +65,11 @@ export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy,
   const panelRef = useRef<HTMLElement>(null)
   const boardRef = useRef<HTMLDivElement>(null)
   const returnFocus = useRef<HTMLElement | null>(null)
-  useEffect(() => { setSelected(null); setPersonId(null); setMenu(null); setMoving(null); setSelectedDate(''); drag.current = null }, [p.weekStart])
+  // Hidden while choosing where someone goes, so it can't cover the destination.
+  const hasPanel = !!(personId || selected || showFixes)
+  const panelOpen = hasPanel && !moving
+  const movable = useMovablePanel(panelRef, panelOpen)
+  useEffect(() => { setSelected(null); setPersonId(null); setMenu(null); setMoving(null); setShowFixes(false); setSelectedDate(''); drag.current = null }, [p.weekStart])
   useEffect(() => { if (busy) { setMenu(null); setMoving(null); drag.current = null } }, [busy])
   useEffect(() => {
     if (!menu || !visible) return
@@ -75,7 +89,6 @@ export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy,
   const day = DAYS.find(d => dateForDay(p.weekStart, d) === date) ?? DAYS[0]
   const required = p.slots.filter(s => s.required)
   const gaps = required.filter(s => !p.assignmentMap.get(s.id)?.employeeId)
-  const adjusted = new Set(report?.automaticSlotIds ?? [])
   const blocked = disabled || busy || p.isGenerating
   const generating = p.isGenerating && !busy
   const generationReport = p.lastReport?.weekStart === p.weekStart ? p.lastReport : null
@@ -90,25 +103,34 @@ export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy,
   function editPerson(id: string, date: string, triggerId?: string) {
     returnFocus.current = triggerId ? find(triggerId) : document.activeElement as HTMLElement | null
     setMenu(null); setPersonId(id); setSelectedDate(date)
-    requestAnimationFrame(() => {
-      if (!panelRef.current || panelRef.current.offsetParent === null) return
-      panelRef.current.focus({ preventScroll: true })
-      if (window.matchMedia('(max-width: 1250px)').matches) panelRef.current.scrollIntoView({ block: 'start' })
-    })
+    focusPanel()
+  }
+  // On phones the panel covers the bottom of the screen, so move the tapped spot and its menu above it.
+  function showAbovePanel(slotId: string) {
+    if (!window.matchMedia('(max-width: 650px)').matches) return
+    requestAnimationFrame(() => workspaceRef.current?.querySelector(`[data-planning-slot="${CSS.escape(slotId)}"]`)?.scrollIntoView({ block: 'start', inline: 'nearest' }))
+  }
+  function focusPanel() { requestAnimationFrame(() => panelRef.current?.focus({ preventScroll: true })) }
+  function reviewFixes(trigger: HTMLElement) {
+    returnFocus.current = trigger
+    setShowFixes(true)
+    focusPanel()
   }
   function beginMove(pick: NonNullable<typeof moving>) {
     setMoving(pick); setMenu(null)
     requestAnimationFrame(() => { boardRef.current?.focus({ preventScroll: true }); boardRef.current?.scrollIntoView({ block: 'center' }) })
   }
+  function clearPanel() { setPersonId(null); setSelected(null); setMenu(null); setShowFixes(false) }
   function closePanel() {
-    setPersonId(null); setSelected(null); setMenu(null)
+    clearPanel()
     if (returnFocus.current?.isConnected) returnFocus.current.focus()
     else boardRef.current?.focus()
   }
   function place(slotId: string, pick = moving) {
     if (!pick || blocked) return
     if (pick.fromSlotId !== slotId) onPlace({ ...pick, slotId })
-    setSelected(slotId); setPersonId(null); setMoving(null); setMenu(null)
+    // The panel follows a move, but a move never opens it.
+    setSelected(hasPanel ? slotId : null); setPersonId(null); setMoving(null); setMenu(null)
   }
   function startDrag(event: DragEvent, pick: NonNullable<typeof moving>) {
     setMenu(null); drag.current = pick; event.dataTransfer.setData('text/plain', pick.employeeId); event.dataTransfer.effectAllowed = 'move'
@@ -125,14 +147,19 @@ export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy,
         <button disabled={blocked || p.ruleProblemCount > 0 || !p.activeEmployeeCount} onClick={p.onMake} className={!p.assignments.length ? css.primary : undefined}>{t(generating ? 'planning.generating' : 'planning.make')}</button>
         <button disabled={blocked || p.ruleProblemCount > 0} onClick={onAdjust}>{t('planning.adjust')}</button>
         <button disabled={busy || !p.historyLength} onClick={p.onUndo}>{t('planning.undo')}</button>
-        <button disabled={busy || p.isGenerating || p.storeLoading || p.hoursBlocked || p.ruleProblemCount > 0 || (!p.assignments.length&&!p.canPublishEmpty)} onClick={p.onPublish} className={p.assignments.length||p.canPublishEmpty ? css.primary : undefined}>{t('planning.publish')}</button>
+        <button disabled={busy || p.isGenerating || p.storeLoading || p.hoursBlocked || p.ruleProblemCount > 0 || (!p.assignments.length&&!p.canPublishEmpty)} onClick={() => { clearPanel(); p.onPublish() }} className={p.assignments.length||p.canPublishEmpty ? css.primary : undefined}>{t('planning.publish')}</button>
       </div>
       <label className={css.toggle}><input type="checkbox" checked={auto} disabled={busy} onChange={e => onAuto(e.target.checked)} />{t('planning.auto')}</label>
       <span>{t('planning.autoHelp')}</span>
     </div>
     <div id="planning-review" ref={reportRef} tabIndex={-1} className={css.feedback} aria-live="polite" aria-busy={busy || generating}>
       <strong>{t(generating ? 'planning.generating' : busy ? 'planning.busy' : report?.notice ?? (generationReport && generationReport.status !== 'failed' ? generationReport.status === 'unchanged' ? 'planning.unchanged' : 'planning.made' : 'planning.ready'))}</strong>
-      <span>{t('planning.covered', { filled: required.length - gaps.length, required: required.length, kept: p.keptCount })}</span>
+      <span className={css.coverage} data-planning-coverage>
+        <strong>{t('planning.openCount', { count: gaps.length })}</strong>
+        <span>{gaps.length ? t('planning.someCovered', { filled: required.length - gaps.length, required: required.length }) : t('planning.allCovered')}</span>
+        {p.keptCount > 0 && <span>{t('planning.keptCount', { count: p.keptCount })}</span>}
+      </span>
+      {Math.max(gaps.length, p.visibleIssueCount) > 0 && <button type="button" aria-expanded={panelOpen} onClick={e => reviewFixes(e.currentTarget)}>{t('planning.reviewFixes', { count: Math.max(gaps.length, p.visibleIssueCount) })}</button>}
     </div>
     {error && <p role="alert" className={css.error}>{t(error)}</p>}
     {generationReport?.status === 'failed' && <p role="alert" className={css.error}>{t('planning.generationFailed')}</p>}
@@ -155,7 +182,8 @@ export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy,
             {PERIODS.map(period => <div key={period} className={css.period}>
               {p.slots.filter(s => s.day === day && s.period === period).map(s => {
                 const a = p.assignmentMap.get(s.id)
-                return <div key={s.id} data-planning-slot={s.id} data-employee-id={a?.employeeId ?? ''} data-kept={!!a?.locked} className={`${css.slot} ${selected === s.id ? css.selected : ''} ${adjusted.has(s.id) ? css.changed : ''} ${!a?.employeeId ? css.open : ''} ${!s.required ? css.optional : ''}`}
+                const changed = p.changedSlotIds.has(s.id)
+                return <div key={s.id} data-planning-slot={s.id} data-employee-id={a?.employeeId ?? ''} data-kept={!!a?.locked} className={`${css.slot} ${period === 'AM' ? css.am : css.pm} ${selected === s.id ? css.selected : ''} ${changed ? css.changed : ''} ${!a?.employeeId ? css.open : ''} ${!s.required ? css.optional : ''}`}
                   onDragOver={e => { if (!blocked) { e.preventDefault(); e.dataTransfer.dropEffect = 'move' } }} onDrop={e => { e.preventDefault(); place(s.id, drag.current); drag.current = null }}>
                   <div className={css.slotLabel}><span className={css.shiftTag}><PeriodIcon period={period} />{period}</span><RoleBadge role={s.role} label={s.label} /></div>
                   <p className={css.hint}>{formatTimeRange(s)}</p>
@@ -163,7 +191,7 @@ export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy,
                     <button id={`planning-person-${s.id}`} className={css.person} style={a?.employeeId ? personStyle(a.employeeId) : undefined} disabled={blocked} draggable={!!a?.employeeId && !blocked}
                       onDragStart={e => { if (a?.employeeId) startDrag(e, { employeeId: a.employeeId, fromSlotId: s.id }) }} onDragEnd={() => { drag.current = null }}
                       aria-label={`${slotLabel(s.id)}: ${name(a?.employeeId)}${a?.locked ? `, ${t('planning.keep')}` : ''}`} aria-expanded={a?.employeeId ? menu === s.id : undefined} aria-controls={menu === s.id ? `planning-menu-${s.id}` : undefined}
-                      onClick={() => { if (moving) place(s.id); else { setSelected(s.id); setPersonId(null); setMenu(current => a?.employeeId && current !== s.id ? s.id : null) } }}>{name(a?.employeeId)}</button>
+                      onClick={e => { if (moving) place(s.id); else { returnFocus.current = e.currentTarget; showAbovePanel(s.id); setSelected(s.id); setPersonId(null); setMenu(current => a?.employeeId && current !== s.id ? s.id : null) } }}>{name(a?.employeeId)}</button>
                     {a?.employeeId && menu === s.id && <div id={`planning-menu-${s.id}`} className={css.personMenu} role="group" aria-label={t('planning.actions', { name: name(a.employeeId) })}><button onClick={() => editPerson(a.employeeId, s.date!, `planning-person-${s.id}`)}>{t('planning.editPerson')}</button>
                       <button onClick={() => { setMenu(null); setSelected(s.id); onRemove(s.id) }}>{t('planning.remove')}</button></div>}
                   </div>
@@ -172,7 +200,8 @@ export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy,
                     title={t(a.locked ? 'planning.unlockPlacement' : 'planning.lockPlacement')} disabled={busy || p.isGenerating || p.storeLoading}
                     onClick={() => p.onLock(s.id, !a.locked)}><LockIcon locked={!!a.locked} /></button>
                     : <span>{s.required ? t('planning.needs') : t('planning.optional')}</span>}
-                    {a?.employeeId && (!s.required || adjusted.has(s.id)) && <span>{!s.required ? t('planning.optional') : t('planning.adjusted')}</span>}
+                    {a?.employeeId && !s.required && <span>{t('planning.optional')}</span>}
+                    {changed && <span className={css.changedPill}>{t('planning.changed')}</span>}
                   </div>
                 </div>
               })}
@@ -180,8 +209,13 @@ export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy,
           </section>)}
         </div></div>
       </section>
-      <aside ref={panelRef} tabIndex={-1} className={css.panel} aria-label={t('planning.editPerson')}>
-        <button className={css.close} onClick={closePanel}>{t('planning.close')}</button>
+      <aside ref={panelRef} tabIndex={-1} hidden={!panelOpen} style={movable.style} aria-label={t('planning.editPerson')}
+        className={`${css.panel} ${LATE_DAYS.includes((person ? day : slot?.day) ?? DAYS[0]) ? css.panelLeft : ''}`}
+        onKeyDown={e => { if (e.key === 'Escape') { e.stopPropagation(); closePanel() } }}>
+        <div className={css.panelBar}>
+          <button type="button" className={css.grip} aria-label={t('planning.movePanelHelp')} title={t('planning.movePanelHelp')} {...movable.grip}><GripIcon />{t('planning.movePanel')}</button>
+          <button type="button" onClick={closePanel}>{t('planning.close')}</button>
+        </div>
         {person ? <><h2 style={personStyle(person.id)} className={css.personHeading}>{person.name}</h2>
           <p><Icon name="store" size={16} /> {t('planning.roles')}: {person.roles.map(formatRoleLabel).join(' · ')}</p>
           <label>{t('planning.day')}<input type="date" value={date} min={p.weekStart} max={dateForDay(p.weekStart, 'Saturday')} onChange={e => { if (e.target.value) setSelectedDate(e.target.value) }} /></label>

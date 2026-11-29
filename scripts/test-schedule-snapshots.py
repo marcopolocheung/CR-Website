@@ -50,7 +50,7 @@ def check(browser, url, artifacts):
     # Save a time-only edit; its published assignment indexes and layout hash are unchanged.
     views.staff_tab(page).click()  # Classic 'Employee settings' tab became Staff & rules
     settings = page.locator('#scheduler-panel-settings')
-    settings.locator('summary').filter(has_text='Shift rules').click()
+    views.open_rules(settings)
     settings.get_by_label('Spot end time hour', exact=True).first.select_option('3')
     page.get_by_role('button', name='Save changes', exact=True).click()
     expect(page.get_by_role('button', name='Save changes', exact=True)).to_be_disabled()
