@@ -1,9 +1,11 @@
 # Forms
 
-`/internal/forms` provides digital records and the original eleven blank downloads.
-The manager code unlocks a single searchable saved-forms table and five creation
-buttons: employee write-up, injury report, customer complaint, payroll change
-request, and pay rate increase application.
+`/internal/forms` has three tabs: **Blank forms** (opens first, no code needed),
+**Drafts & saved**, and **Files** (the company library; `/internal/files` redirects
+here). Blank forms shows a preview of each of the eleven originals. The employee
+write-up, injury report, customer complaint, payroll change request, and pay rate
+increase also have **New form**, which asks for the manager code if needed.
+After replacing a blank form, rerun `scripts/build-form-previews.py`.
 
 ## Digital workflow
 
@@ -19,8 +21,9 @@ request, and pay rate increase application.
    removes the document and the metadata used by every saved-forms list. Errors
    keep the record visible and allow retry; cancel and Escape do not delete it.
 
-Search matches person, label, or store; type and date filters apply across all
-five types. Complaints can be anonymous, and injury reports can describe an
+Drafts and saved forms share one list, with All / Saved / Draft, type, store and
+date filters. Search matches person, store or date, plus labels on saved forms and
+preparers on drafts. Saved write-ups have no store, so a store filter hides them. Complaints can be anonymous, and injury reports can describe an
 employee, customer, or other injured person. Empty lists, no matches, loading,
 and failed loads have distinct states. Device drafts and downloaded or printed
 copies are separate from saved server records, as the deletion dialog explains.
@@ -54,7 +57,8 @@ The Worker entry module exports only the handler; test helpers stay in `index.ts
 
 ## Implementation and verification
 
-- `src/components/internal/WriteUps.tsx`: manager gate, merged table, existing
+- `src/components/internal/FormsList.tsx`: the combined drafts and saved list.
+- `src/components/internal/WriteUps.tsx`: tabs, blank cards, manager gate, existing
   write-up editor, label editing, and deletion confirmation.
 - `src/components/internal/DigitalForm.tsx`, `src/lib/digital-forms.ts`: shared
   four-type schemas, editable/review/print views, and draft validation.
@@ -66,4 +70,5 @@ Run `npm run forms:test`, `node --import jiti/register --test worker/src/index.t
 `scripts/test-digital-forms.py` exercises the complete local browser/Worker flow
 with synthetic data, including reload/resume, review, print, labels, all five
 kinds of deletion, cancellation, failed deletion/retry, and mobile widths.
-The existing forms list, compatibility, and draft browser scripts remain valid.
+`scripts/test-forms-files-tab.py` covers the tabs, previews and shared list. The forms
+list, workspace, compatibility, draft and Files browser scripts cover the rest.

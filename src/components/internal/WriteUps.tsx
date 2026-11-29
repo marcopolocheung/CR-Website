@@ -1,16 +1,18 @@
 'use client'
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
 import { useManagerSession } from './ManagerSession'
-import { useWorkspaceVisible } from './WorkspaceVisibility'
+import { WorkspaceVisibility, useWorkspaceVisible } from './WorkspaceVisibility'
 import { useNavigationProtection, useWorkTransitions } from './NavigationProtection'
 import { useShellTask } from './ShellTask'
 import { useInternalLanguage } from './InternalLanguage'
 import { CodeGate } from './CashOut'
-import { EmptyState, ErrorSummary, focusField } from './Feedback'
+import { ErrorSummary, focusField } from './Feedback'
 import { InternalTheme } from './ui/Theme'
 import { Button, Paper } from './ui/controls'
 import FormDraftWorkspace, { type FormDraftPayload, type FormEditorProps } from './FormDraftWorkspace'
-import FormDraftLibrary from './FormDraftLibrary'
+import FormsList from './FormsList'
+import FilesWorkspace from './FilesWorkspace'
+import FileBadge from './FileBadge'
 import FormContent from './FormContent'
 import WriteUpPaper from './WriteUpPaper'
 import { DigitalPaperForm } from './DigitalForm'
@@ -18,7 +20,8 @@ import { formIssues, type FormValue } from '@/lib/internal-tools/form-presentati
 import { isWriteUpDraft } from '@/lib/internal-tools/writeup-draft'
 import { newDraft, type Draft } from '@/lib/internal-tools/drafts'
 import type { ReadyFormDraftSource } from '@/lib/internal-tools/form-drafts'
-import { BLANK_FORMS, blankFormHref, NO_FILTER, SAVED_FORM_TYPES, filterSavedForms, isFiltered, type SavedFormFilter, type SavedFormRow, type SavedFormType } from '@/lib/forms'
+import { fileKind } from '@/lib/files'
+import { BLANK_FORMS, blankFormHref, blankFormPreview, NO_FILTER, SAVED_FORM_TYPES, type SavedFormFilter, type SavedFormRow, type SavedFormType } from '@/lib/forms'
 import { DIGITAL_FORMS, emptyDigitalForm, isDigitalForm, digitalFormPerson, type DigitalForm, type DigitalFormDoc } from '@/lib/digital-forms'
 import { fetchWriteUp, fetchWriteUps, saveWriteUp, saveWriteUpLabel, type WriteUpDoc, type WriteUpForm } from '@/lib/writeup-store'
 import { deleteSavedForm, fetchDigitalForm, fetchDigitalForms, saveDigitalForm, saveDigitalFormLabel } from '@/lib/digital-form-store'
@@ -26,16 +29,11 @@ import { StoreAuthError } from '@/lib/schedule-store'
 import { errorKey, type Message } from '@/lib/internal-tools/i18n'
 import styles from './forms-workspace.module.css'
 
-type Library = 'saved'|'drafts'|'blank'
+type Library = 'blank'|'saved'|'files'
 type FormData = WriteUpForm|DigitalForm
 type Slot = {type:SavedFormType;id:string;initial?:Draft<FormDraftPayload<FormData>>}
 type RecordSelection = {type:SavedFormType;id:string;doc:WriteUpDoc|DigitalFormDoc|null}
-const LIBRARIES: Library[] = ['saved','drafts','blank']
-const libraryHash = (): Library => LIBRARIES.includes(location.hash.slice(1) as Library) ? location.hash.slice(1) as Library : 'saved'
-const button = 'min-h-11 px-4 py-2 text-sm font-medium disabled:opacity-50'
-const primary = `${button} bg-red-800 text-white`
-const secondary = `${button} border border-gray-400 bg-white`
-const field = 'mt-1 block w-full min-h-11 border border-gray-400 bg-white px-3 py-2 text-base'
+const LIBRARIES: Library[] = ['blank','saved','files']
 const emptyWriteUp = (date:string):WriteUpForm => ({date,employee:'',manager:'',violations:[],otherSpecify:'',actions:[],incident:'',incidentCont:'',expected:'',employeeComments:'',employeeSignature:'',employeeSignedDate:'',managerSignature:'',managerSignedDate:''})
 const asValue = (type:SavedFormType,form:FormData):FormValue => type==='write-up'?{type,form:form as WriteUpForm}:{type,form:form as DigitalForm}
 const person = (type:SavedFormType,form:FormData) => type==='write-up'?(form as WriteUpForm).employee.trim():digitalFormPerson(type,form as DigitalForm)
@@ -53,7 +51,7 @@ export default function WriteUps() {
   const session=useManagerSession(), liveSession=useRef(session); liveSession.current=session
   const {token}=session, visible=useWorkspaceVisible(), {t}=useInternalLanguage(), transitions=useWorkTransitions()
   const mounted=useRef(true), requests=useRef({list:0,record:0}), mutationBusy=useRef(false)
-  const [library,setLibrary]=useState<Library>('saved'), [pane,setPane]=useState<'library'|'editor'|'record'>('library')
+  const [library,setLibrary]=useState<Library>('blank'), [pane,setPane]=useState<'library'|'editor'|'record'>('library')
   const paneRef=useRef(pane);paneRef.current=pane
   const [unlocked,setUnlocked]=useState(false), [busy,setBusy]=useState(false), [opening,setOpening]=useState(false)
   const [list,setList]=useState<SavedFormRow[]|null>(null), [loading,setLoading]=useState(false), [loadFailed,setLoadFailed]=useState(false)
@@ -63,6 +61,8 @@ export default function WriteUps() {
   const [selection,setSelection]=useState<RecordSelection|null>(null), selectionRef=useRef(selection);selectionRef.current=selection
   const [chooser,setChooser]=useState(false), [resume,setResume]=useState<ReadyFormDraftSource|null>(null), [deleting,setDeleting]=useState<SavedFormRow|null>(null)
   const [draftRefresh,setDraftRefresh]=useState(0)
+  const filesShown=visible&&pane==='library'&&library==='files', [filesVisited,setFilesVisited]=useState(false)
+  if(filesShown&&!filesVisited)setFilesVisited(true)
   const heading=useRef<HTMLHeadingElement>(null)
   const savedHere=useRef(new Map<string,SavedFormRow>()), deleted=useRef(new Set<string>())
   const focusHeading=()=>requestAnimationFrame(()=>heading.current?.focus())
@@ -73,13 +73,22 @@ export default function WriteUps() {
     if(token)setUnlocked(true)
   },[session.generation,token])
   useEffect(()=>{
-    const follow=()=>{if(!visible)return;requests.current.record++;setOpening(false);setLibrary(libraryHash());setPane('library');focusHeading()}
+    const follow=()=>{
+      if(!visible)return
+      const hash=location.hash.slice(1)
+      // Old #drafts links open the shared list showing drafts only.
+      if(hash==='drafts')setFilter(current=>({...current,status:'draft'}))
+      requests.current.record++;setOpening(false);setLibrary(hash==='drafts'?'saved':LIBRARIES.find(value=>value===hash)??'blank');setPane('library');focusHeading()
+    }
     follow();window.addEventListener('hashchange',follow);window.addEventListener('popstate',follow)
     return()=>{window.removeEventListener('hashchange',follow);window.removeEventListener('popstate',follow)}
   },[visible])
   function navigate(event:MouseEvent<HTMLAnchorElement>,next:Library) {
     if(event.metaKey||event.ctrlKey||event.altKey||event.shiftKey)return
     event.preventDefault()
+    show(next)
+  }
+  function show(next:Library) {
     if(location.hash!==`#${next}`)history.pushState(history.state,'',`#${next}`)
     requests.current.record++;setOpening(false);setLibrary(next);setPane('library');focusHeading()
   }
@@ -204,15 +213,14 @@ export default function WriteUps() {
       <nav aria-label={t('formsWorkspace.navigation')} className={styles.views}>{LIBRARIES.map(value=><a key={value} data-local-view="true" href={`#${value}`} aria-current={pane==='library'&&library===value?'page':undefined} onClick={event=>navigate(event,value)}>{t(`formsWorkspace.${value}`)}</a>)}</nav>
       {token&&activeDraft&&pane!=='editor'&&<div className={styles.resumeBar}><p>{t('formsWorkspace.active',{type:t(`forms.type.${slot!.type}`),date:activeDraft.context.businessDate!,store:activeDraft.context.storeId})}</p><Button data-forms-return-draft onClick={()=>{setPane('editor');focusHeading()}}>{t('formsWorkspace.returnDraft')}</Button></div>}
       <h2 ref={heading} tabIndex={-1} data-forms-heading className={styles.heading}>{pane==='editor'&&slot?t(`forms.type.${slot.type}`):pane==='record'?t('formsWorkspace.record'):t(`formsWorkspace.${library}`)}</h2>
-      {(library!=='blank'||pane!=='library')&&!token&&visible&&<CodeGate onUnlock={session.unlock} title={t('forms.savedTitle')}/>}
+      {(library==='saved'||pane!=='library')&&!token&&visible&&<CodeGate onUnlock={session.unlock} title={t(pane==='editor'?'formsWorkspace.new':'formsWorkspace.saved')}/>}
       <div hidden={!token}>
         {status&&<p role="status" className={styles.status}>{t(status.key,status.params)}</p>}
         {unlocked&&<>
-          <section hidden={pane!=='library'||library!=='saved'} data-forms-library="saved"><div className={styles.actions}><Button disabled={busy||loading} onClick={()=>void refresh()}>{t('formsWorkspace.refresh')}</Button></div><SavedFormsList list={list} failed={loadFailed} busy={busy||loading} filter={filter} setFilter={setFilter} onOpen={row=>void readRecord(row)} onRetry={()=>void refresh()} onDelete={row=>{setStatus(null);setDeleting(row)}}/></section>
-          <section hidden={pane!=='library'||library!=='drafts'} data-forms-library="drafts"><FormDraftLibrary busy={busy} refreshKey={draftRefresh} onResume={source=>setResume(source)}/></section>
+          <section hidden={pane!=='library'||library!=='saved'} data-forms-library="saved"><FormsList list={list} failed={loadFailed} loading={loading} busy={busy} filter={filter} setFilter={setFilter} refreshKey={draftRefresh} onRefresh={()=>void refresh()} onOpen={row=>void readRecord(row)} onDelete={row=>{setStatus(null);setDeleting(row)}} onResume={setResume}/></section>
           <section hidden={pane!=='editor'} data-form-editor>{slot&&<ActiveForm key={slot.id} slot={slot} busy={busy} onActiveChange={onActiveChange} onSave={save}/>}</section>
           <section hidden={pane!=='record'} data-form-record data-form-record-type={selection?.type} data-form-record-id={selection?.id}>
-            <div className={styles.actions}><Button onClick={()=>{setPane('library');setLibrary('saved');void refresh();focusHeading()}}>{t('formsWorkspace.back')}</Button><Button data-forms-print-action disabled={!recordValue} onClick={()=>window.print()}>{t('common.print')}</Button>{selection?.doc&&<Button disabled={busy} onClick={()=>{setStatus(null);setDeleting(summary(selection.type,selection.id,selection.doc!.form,selection.doc!.label))}}>{t('formsWorkspace.deleteForm')}</Button>}</div>
+            <div className={styles.actions}><Button onClick={()=>{show('saved');void refresh()}}>{t('formsWorkspace.back')}</Button><Button data-forms-print-action disabled={!recordValue} onClick={()=>window.print()}>{t('common.print')}</Button>{selection?.doc&&<Button disabled={busy} onClick={()=>{setStatus(null);setDeleting(summary(selection.type,selection.id,selection.doc!.form,selection.doc!.label))}}>{t('formsWorkspace.deleteForm')}</Button>}</div>
             {opening&&<p role="status">{t('common.loading')}</p>}
             {!selection?.doc&&selection&&!opening&&<Button onClick={()=>void readRecord(selection)}>{t('formsWorkspace.retryRecord')}</Button>}
             {selection?.doc&&recordValue&&<>
@@ -224,7 +232,8 @@ export default function WriteUps() {
           </section>
         </>}
       </div>
-      <section hidden={pane!=='library'||library!=='blank'} data-forms-library="blank"><BlankForms/></section>
+      <section hidden={pane!=='library'||library!=='blank'} data-forms-library="blank"><BlankForms busy={busy} onNew={begin}/></section>
+      {filesVisited&&<WorkspaceVisibility.Provider value={filesShown}><section hidden={!filesShown} data-forms-library="files"><FilesWorkspace/></section></WorkspaceVisibility.Provider>}
       {visible&&token&&chooser&&<Modal title={t('formsWorkspace.choose')} onClose={()=>setChooser(false)}><div className={styles.chooser}>{SAVED_FORM_TYPES.map(type=><Button key={type} data-forms-new-type={type} disabled={busy} onClick={()=>begin(type)}><span><strong>{t(`forms.type.${type}`)}</strong><span className="block font-normal mt-2">{t(`formsWorkspace.purpose.${type}`)}</span></span></Button>)}</div></Modal>}
       {visible&&token&&resume&&<ResumeDialog source={resume} busy={busy} onClose={()=>setResume(null)} onResume={preparer=>begin(resume.formType,newDraft(resume.draft.context,preparer,resume.draft.payload,{source:resume.draft}))}/>}
       {visible&&token&&deleting&&<Modal footer={false} title={t('forms.deleteTitle')} onClose={()=>{if(!busy){setDeleting(null);setStatus(null)}}}><p>{t(`forms.type.${deleting.type}`)} · {deleting.employee} · {deleting.date}{deleting.store&&` · ${deleting.store}`}</p><p className="my-3">{t('forms.deleteDescription')}</p>{status&&<p role="alert">{t(status.key,status.params)}</p>}<div className={styles.actions}><Button autoFocus disabled={busy} onClick={()=>setDeleting(null)}>{t('feedback.cancel')}</Button><Button variant="primary" disabled={busy} onClick={deleteRecord}>{t('forms.delete')}</Button></div></Modal>}
@@ -269,9 +278,18 @@ function LabelEditor({doc,busy,onSave}:{doc:Pick<WriteUpDoc,'label'|'createdAt'|
     <div><label htmlFor="forms-label">{t('formsWorkspace.label')}</label><p id="forms-label-help">{t('formsWorkspace.labelHelp')}</p><input id="forms-label" aria-describedby="forms-label-help" value={label} maxLength={120} onChange={event=>setLabel(event.target.value)}/></div><Button type="submit" disabled={busy||label.trim()===doc.label} variant="primary">{t('formsWorkspace.saveLabel')}</Button><p>{t('formsWorkspace.savedTime',{time:new Date(doc.createdAt).toLocaleString()})}{doc.labelUpdatedAt&&` · ${t('formsWorkspace.labelTime',{time:new Date(doc.labelUpdatedAt).toLocaleString()})}`}</p>
   </form>
 }
-function BlankForms() {
+function BlankForms({busy,onNew}:{busy:boolean;onNew:(type:SavedFormType)=>void}) {
   const {t}=useInternalLanguage(),base=process.env.NEXT_PUBLIC_BASE_PATH??''
-  return <><p className="mb-5">{t('formsWorkspace.blankHelp')}</p><ul className={styles.blanks}>{BLANK_FORMS.map((form,index)=><li key={form.file}><span>{t(`formsWorkspace.blank.${index}` as Parameters<typeof t>[0])}</span><a href={blankFormHref(base,form.file)} download={!form.file.endsWith('.pdf')||undefined} target={form.file.endsWith('.pdf')?'_blank':undefined} rel={form.file.endsWith('.pdf')?'noopener':undefined}>{form.file.split('.').pop()!.toUpperCase()}<span className="sr-only"> · {t(`formsWorkspace.blank.${index}` as Parameters<typeof t>[0])}</span></a></li>)}</ul></>
+  return <><p className="mb-5">{t('formsWorkspace.blankHelp')}</p><ul className={styles.blanks}>{BLANK_FORMS.map(({file,digital},index)=>{
+    const title=t(`formsWorkspace.blank.${index}` as Parameters<typeof t>[0]), pdf=file.endsWith('.pdf')
+    return <li key={file} data-file-kind={fileKind(file)}>
+      <a href={blankFormHref(base,file)} download={!pdf||undefined} target={pdf?'_blank':undefined} rel={pdf?'noopener':undefined}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={blankFormPreview(base,file)} alt="" loading="lazy"/>
+        <span className={styles.blankTitle}><FileBadge name={file}/><span>{title}</span></span>
+      </a>
+      {digital&&<Button icon="plus" data-forms-blank-new={digital} disabled={busy} aria-label={`${t('formsWorkspace.new')} · ${title}`} onClick={()=>onNew(digital)}>{t('formsWorkspace.new')}</Button>}
+    </li>})}</ul></>
 }
 function Modal({title,children,onClose,footer=true}:{title:string;children:ReactNode;onClose:()=>void;footer?:boolean}) {
   const {t}=useInternalLanguage(), dialog=useRef<HTMLDialogElement>(null)
@@ -281,79 +299,4 @@ function Modal({title,children,onClose,footer=true}:{title:string;children:React
 function ResumeDialog({source,busy,onClose,onResume}:{source:ReadyFormDraftSource;busy:boolean;onClose:()=>void;onResume:(preparer:string)=>void}) {
   const {t}=useInternalLanguage(),[preparer,setPreparer]=useState(source.draft.preparer)
   return <Modal title={t('drafts.resumeCopy')} onClose={onClose}><form onSubmit={event=>{event.preventDefault();if(preparer.trim()&&!busy)onResume(preparer.trim())}}><p className="my-3">{t(`forms.type.${source.formType}`)} · {source.draft.context.storeId} · {source.draft.context.businessDate}</p><label htmlFor="forms-resume-preparer">{t('drafts.preparer')}</label><input id="forms-resume-preparer" value={preparer} maxLength={120} onChange={event=>setPreparer(event.target.value)}/><p className="my-3">{t('drafts.preparerHelp')}</p><Button type="submit" variant="primary" disabled={busy||!preparer.trim()}>{t('drafts.resumeCopy')}</Button></form></Modal>
-}
-/** Search/filter over the saved list; `list` null with `failed` means the last load did not arrive. */
-function SavedFormsList({ list, failed, busy, onOpen, onRetry, onDelete, filter, setFilter }: { list: SavedFormRow[] | null; failed: boolean; busy: boolean; onOpen: (row: SavedFormRow) => void; onRetry: () => void; onDelete: (row: SavedFormRow) => void; filter: SavedFormFilter; setFilter: (update: (filter: SavedFormFilter) => SavedFormFilter) => void }) {
-  const { t } = useInternalLanguage()
-  const set = (patch: Partial<SavedFormFilter>) => setFilter(f => ({ ...f, ...patch }))
-  const shown = list ? filterSavedForms(list, filter) : []
-  return (
-    <section aria-labelledby="saved-forms-title">
-      <h2 id="saved-forms-title" className="sr-only">{t('forms.savedTitle')}</h2>
-      <div className={styles.savedFilters}>
-        <div>
-          <label htmlFor="saved-forms-search" className="text-sm font-medium text-gray-700">{t('forms.search')}</label>
-          <input id="saved-forms-search" type="search" value={filter.query} onChange={e => set({ query: e.target.value })} className={field} />
-        </div>
-        <div>
-          <label htmlFor="saved-forms-type" className="text-sm font-medium text-gray-700">{t('forms.type')}</label>
-          <select id="saved-forms-type" value={filter.type} onChange={e => set({ type: e.target.value as SavedFormFilter['type'] })} className={field}>
-            <option value="">{t('forms.allTypes')}</option>
-            {SAVED_FORM_TYPES.map(type => <option key={type} value={type}>{t(`forms.type.${type}`)}</option>)}
-          </select>
-        </div>
-        <div>
-          <label htmlFor="saved-forms-from" className="text-sm font-medium text-gray-700">{t('forms.from')}</label>
-          <input id="saved-forms-from" type="date" value={filter.from} max={filter.to || undefined} onChange={e => set({ from: e.target.value })} className={field} />
-        </div>
-        <div>
-          <label htmlFor="saved-forms-to" className="text-sm font-medium text-gray-700">{t('forms.to')}</label>
-          <input id="saved-forms-to" type="date" value={filter.to} min={filter.from || undefined} onChange={e => set({ to: e.target.value })} className={field} />
-        </div>
-      </div>
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <p role="status" aria-live="polite" className="text-sm text-gray-700">{list ? t('forms.count', { shown: shown.length, total: list.length }) : busy ? t('common.loading') : ''}</p>
-        {isFiltered(filter) && <button type="button" onClick={() => { setFilter(() => NO_FILTER); focusField('saved-forms-search') }} className={secondary}>{t('forms.clearFilters')}</button>}
-      </div>
-      {failed && (
-        <div role="alert" className="mb-3 rounded-lg border border-red-300 bg-red-50 p-3 text-sm text-red-800">
-          <p>✕ {t('forms.loadFailed')}</p>
-          <button type="button" disabled={busy} onClick={onRetry} className={`${secondary} mt-2`}>{t('forms.retry')}</button>
-        </div>
-      )}
-      {list && list.length === 0 && <EmptyState message={{ key: 'forms.none' }} />}
-      {list && list.length > 0 && shown.length === 0 && <EmptyState message={{ key: 'forms.noMatches' }} />}
-      {shown.length > 0 && (
-        <div className={styles.savedTable}><table className="w-full text-base border border-gray-200 rounded">
-          <thead className="bg-gray-50 text-left text-sm text-gray-700">
-            <tr>
-              <th className="px-3 py-2 font-medium">{t('forms.colDate')}</th>
-              <th className="px-3 py-2 font-medium hidden sm:table-cell">{t('forms.colType')}</th>
-              <th className="px-3 py-2 font-medium">{t('forms.colEmployee')}</th>
-              <th className="px-3 py-2 font-medium hidden sm:table-cell">{t('forms.colLabel')}</th>
-              <th className="px-3 py-2"><span className="sr-only">{t('forms.open')} / {t('forms.delete')}</span></th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-200">
-            {shown.map(row => (
-              <tr key={`${row.type}:${row.id}`}>
-                <td className="px-2 py-2 tabular-nums whitespace-nowrap text-sm sm:px-3">{row.date}<span className="block max-w-28 whitespace-normal text-sm text-gray-600 sm:hidden">{t(`forms.type.${row.type}`)}</span>{row.store && <span className="block text-sm text-gray-600">{row.store}</span>}</td>
-                <td className="px-3 py-2 hidden sm:table-cell">{t(`forms.type.${row.type}`)}</td>
-                <td className="px-2 py-2 [overflow-wrap:anywhere] sm:px-3">{row.employee}<span className="block text-sm text-gray-600 sm:hidden">{row.label}</span></td>
-                <td className="px-3 py-2 text-gray-700 hidden sm:table-cell [overflow-wrap:anywhere]">{row.label}</td>
-                <td className="px-2 py-2 text-right sm:px-3">
-                  <div className="flex flex-col gap-1 sm:flex-row sm:justify-end">
-                  <button type="button" disabled={busy} onClick={() => onOpen(row)}
-                    aria-label={t('forms.openNamed', { type: t(`forms.type.${row.type}`), employee: row.employee, date: row.date })}
-                    className={secondary}>{t('forms.open')}</button>
-                  <button type="button" disabled={busy} onClick={() => onDelete(row)} aria-label={t('forms.deleteNamed', { type: t(`forms.type.${row.type}`), employee: row.employee, date: row.date })} className={`${button} text-red-700 hover:bg-red-50`}>{t('forms.delete')}</button>
-                  </div>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table></div>
-      )}
-    </section>
-  )
 }

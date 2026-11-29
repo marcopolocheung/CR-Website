@@ -130,7 +130,7 @@ def start(browser, base, api, width=1440, path='/internal/files'):
 
 
 def workspace(page):
-    return page.locator('[data-internal-workspace="files"]')
+    return page.locator('[data-forms-library="files"]')
 
 
 def unlock(page):
@@ -154,7 +154,7 @@ def upload(page, name, data, store, folder, labels, who='Maria'):
 def check_library(browser, base, artifacts, results):
     api = FileApi(); context, page, errors = start(browser, base, api)
     ws = workspace(page)
-    expect(page.locator('[data-shell-chrome] [data-nav-item="files"]')).to_have_attribute('aria-current', 'page')
+    expect(page.locator('[data-shell-chrome] [data-nav-item="forms"]')).to_have_attribute('aria-current', 'page')
     unlock(page); expect(ws.locator('[data-files-empty]')).to_have_text('No files here yet.')
     xlsx, csv_bytes, pdf = b'PK\x03\x04synthetic-xlsx', b'date,net\n2026-11-27,100.00\n', b'%PDF-1.4 synthetic'
     # Disallowed types and oversize files never reach the server.
@@ -256,7 +256,7 @@ def check_screens(browser, base, artifacts, results):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'), width
         page.screenshot(path=str(artifacts / f'files-{width}.png'), full_page=True)
     page.get_by_role('group', name='Language / Idioma', exact=True).get_by_role('button', name='Español', exact=True).click()
-    expect(workspace(page).get_by_role('heading', name='Archivos', level=1)).to_be_visible()
+    expect(page.get_by_role('heading', name='Archivos', level=2)).to_be_visible()
     page.set_viewport_size({'width': 320, 'height': 900}); page.add_style_tag(content='html{font-size:200% !important}')
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')
     page.screenshot(path=str(artifacts / 'files-spanish-enlarged-320.png'), full_page=True)

@@ -4,8 +4,8 @@ import { emptyDigitalForm, DIGITAL_FORM_TYPES } from '../digital-forms'
 import type { WriteUpForm } from '../writeup-store'
 import { businessDate } from './contracts'
 import { DRAFT_PREFIX, draftContextKey, draftKey, newDraft, type DraftContext } from './drafts'
-import { EMPTY_FORM_DRAFT_FILTER, filterFormDrafts, formDraftPayloadValidator, formDraftPerson, listFormDrafts, type FormDraftPayload, type ReadyFormDraftSource } from './form-drafts'
-import type { SavedFormType } from '../forms'
+import { EMPTY_FORM_DRAFT_FILTER, combineForms, filterFormDrafts, formDraftPayloadValidator, formDraftPerson, listFormDrafts, type FormDraftPayload, type ReadyFormDraftSource } from './form-drafts'
+import { NO_FILTER, type SavedFormFilter, type SavedFormType } from '../forms'
 
 const DATE = '2026-11-23'
 const NOW = '2026-11-23T12:00:00.000Z'
@@ -124,4 +124,20 @@ test('payload validator preserves incomplete fields and rejects accidental crede
   for (const value of [{ ...payload, savedId: 'not/a/server/id' }, { ...payload, secret: 'bad' }, { ...payload, form: { ...payload.form, token: 'bad' } }]) {
     assert.equal(formDraftPayloadValidator('pay-rate-increase')(value), false)
   }
+})
+
+test('saved forms and drafts share one search, with a status filter for either kind', () => {
+  const draft = fixture()
+  const device = ready(listFormDrafts(storage([[draftKey(draft), JSON.stringify(draft)]])))
+  const saved = [
+    { type: 'write-up' as const, id: 'older', date: '2026-01-05', employee: 'Ana López', label: 'First warning' },
+    { type: 'injury-report' as const, id: 'newer', date: '2026-11-24', employee: 'Carl', label: '', store: 'CR2' },
+  ]
+  const ids = (filter: Partial<SavedFormFilter>) => combineForms(saved, device, { ...NO_FILTER, ...filter }).map(entry => entry.draft ? 'draft' : entry.row.id)
+  assert.deepEqual(ids({}), ['newer', 'draft', 'older'])
+  assert.deepEqual(ids({ query: 'ana lopez' }), ['draft', 'older'])
+  assert.deepEqual(ids({ query: 'ana lopez', status: 'saved' }), ['older'])
+  assert.deepEqual(ids({ query: 'ana lopez', status: 'draft' }), ['draft'])
+  assert.deepEqual(ids({ store: 'CR3' }), ['draft'])
+  assert.deepEqual(ids({ from: '2026-11-01', type: 'write-up' }), ['draft'])
 })

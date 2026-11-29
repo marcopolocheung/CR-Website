@@ -1,0 +1,31 @@
+.library { min-width: 0; }
+.statuses { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); max-width: 30rem; border: 1px solid var(--cr-control); }
+.statuses button { min-height: 48px; padding: 8px; font-weight: 600; background: white; cursor: pointer; }
+.statuses button + button { border-inline-start: 1px solid var(--cr-control); }
+.statuses button[aria-pressed=true] { background: var(--cr-accent-ink); color: white; }
+.filters { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap: 16px; margin-block: 20px; align-items: end; }
+.filters > div { min-width: 0; }
+.filters label { display: block; font-weight: 600; margin-bottom: 8px; }
+.filters :is(input,select) { width: 100%; background: white; }
+.note { margin-block: 12px; color: var(--cr-muted); }
+.summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-block: 16px; }
+.rowActions { display: flex; flex-wrap: wrap; gap: 8px; }
+.table table { width: 100%; border: 1px solid var(--cr-line); }
+.table :is(th,td) { padding: 10px 12px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.table th { background: var(--cr-canvas); font-weight: 600; }
+.table td { border-top: 1px solid var(--cr-line); }
+.table td > span:not(.status) { display: block; color: var(--cr-muted); font-size: .9rem; }
+.date { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.status { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; color: var(--cr-accent-ink); }
+[data-form-status=draft] .status { color: #8a4b00; }
+.rows li { padding-block: 20px; border-bottom: 1px solid var(--cr-line); overflow-wrap: anywhere; }
+.rows li:last-child { border-bottom: 0; }
+.rows h3 { font-family: var(--cr-body); font-size: 1.1rem; font-weight: 600; margin-bottom: 12px; }
+.rows p { margin-block: 6px; }.rows code { display: block; overflow-wrap: anywhere; }
+.library details { margin-block: 24px; }
+.failure { padding: 12px; margin-block: 16px; border: 2px solid var(--cr-red); }
+@media (max-width: 800px) {
+  .table :is(table,tbody) { display: block; }.table thead { display: none; }
+  .table tr { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 2px 12px; padding: 12px; border-top: 1px solid var(--cr-control); }
+  .table td { padding: 2px 0; border: 0; }.table td:nth-child(n+3) { grid-column: 1 / -1; }.table td:empty { display: none; }
+}

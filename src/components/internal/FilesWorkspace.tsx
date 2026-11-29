@@ -6,11 +6,10 @@ import { changeFile, downloadVersion, fileErrorKey, FilesApiError, getFile, list
 import type { TranslationKey } from '@/lib/internal-tools/i18n'
 import { useManagerSession } from './ManagerSession'
 import { useInternalLanguage } from './InternalLanguage'
-import { useShellTask } from './ShellTask'
 import { useNavigationProtection } from './NavigationProtection'
 import { useWorkspaceVisible } from './WorkspaceVisibility'
 import { CodeGate } from './CashOut'
-import { InternalTheme } from './ui/Theme'
+import FileBadge from './FileBadge'
 import { Button, Paper } from './ui/controls'
 import styles from './files-workspace.module.css'
 
@@ -34,7 +33,6 @@ export default function FilesWorkspace() {
   const [edit, setEdit] = useState<{ name: string; folder: string; labels: string } | null>(null)
   const sequence = useRef(0), retry = useRef<Retry | null>(null), live = useRef(session); live.current = session
   const token = session.token
-  useShellTask('files', { context: token ? (filters.store || t('files.bothStores')) : null })
   useNavigationProtection({ scope: 'files', dirty: false, deviceSaved: false, busy: uploading || busy })
   useEffect(() => { setForm(current => ({ ...current, store: (read(STORE_KEY) as StoreId) || '', name: read(NAME_KEY) })) }, [])
   // A new access generation hides everything previously loaded.
@@ -123,8 +121,7 @@ export default function FilesWorkspace() {
   }
 
   const records = page?.records ?? []
-  return <InternalTheme><Paper emphasis="active" className={styles.workspace} aria-labelledby="files-title">
-    <h1 id="files-title">{t('files.title')}</h1>
+  return <Paper emphasis="active" className={styles.workspace} aria-label={t('files.title')}>
     {!token && <CodeGate id="files-code" title={t('files.title')} onUnlock={session.unlock} />}
     <div hidden={!token}>
       <p role="status" className={styles.status}>{status ? t(status) : ''}
@@ -176,7 +173,7 @@ export default function FilesWorkspace() {
               <caption className={styles.srOnly}>{t(filters.trash ? 'files.trashCaption' : 'files.caption')}</caption>
               <thead><tr><th scope="col">{t('files.name')}</th><th scope="col">{t('files.labels')}</th><th scope="col">{t('files.store')}</th><th scope="col">{t('files.updated')}</th><th scope="col">{t('files.addedBy')}</th></tr></thead>
               <tbody>{records.map(record => <tr key={`${record.storeId}:${record.id}`} aria-selected={detail?.record.id === record.id}>
-                <td><button type="button" className={styles.open} onClick={() => void open(record)}>{record.data.name}</button><span className={styles.folder}>{record.data.folder}</span></td>
+                <td><FileBadge name={record.data.name} /> <button type="button" className={styles.open} onClick={() => void open(record)}>{record.data.name}</button><span className={styles.folder}>{record.data.folder}</span></td>
                 <td>{record.data.labels.join(', ')}</td><td>{record.storeId}</td><td>{new Date(record.updatedAt).toLocaleString()}</td>
                 <td>{t('files.entered', { name: record.data.addedBy })}</td>
               </tr>)}</tbody>
@@ -221,5 +218,5 @@ export default function FilesWorkspace() {
         </section>}
       </>}
     </div>
-  </Paper></InternalTheme>
+  </Paper>
 }

@@ -1,5 +1,5 @@
 import { isDigitalForm, isDigitalFormType, type DigitalForm } from '../digital-forms'
-import { SAVED_FORM_TYPES, type SavedFormType } from '../forms'
+import { SAVED_FORM_TYPES, filterSavedForms, type SavedFormFilter, type SavedFormRow, type SavedFormType } from '../forms'
 import type { WriteUpForm } from '../writeup-store'
 import { DRAFT_PREFIX, draftContextKey, draftKey, readDraft, validDraftContext, type Draft, type DraftContext } from './drafts'
 import { isWriteUpDraft } from './writeup-draft'
@@ -111,4 +111,14 @@ export function filterFormDrafts(sources: ReadyFormDraftSource[], filter: FormDr
     const text = fold(`${formDraftPerson(source)} ${draft.preparer} ${draft.context.storeId} ${date}`)
     return words.every(word => text.includes(word))
   })
+}
+
+/** Saved records and device drafts in one list under the same filters, newest form date first. */
+export function combineForms(saved: SavedFormRow[], drafts: ReadyFormDraftSource[], filter: SavedFormFilter): { row: SavedFormRow; draft?: ReadyFormDraftSource }[] {
+  return [
+    ...(filter.status === 'draft' ? [] : filterSavedForms(saved, filter).map(row => ({ row }))),
+    ...(filter.status === 'saved' ? [] : filterFormDrafts(drafts, filter).map(draft => ({ draft, row: {
+      type: draft.formType, id: draft.draft.id, date: draft.draft.context.businessDate!, employee: formDraftPerson(draft), label: '', store: draft.draft.context.storeId,
+    } }))),
+  ].sort((a, b) => b.row.date.localeCompare(a.row.date) || a.row.employee.localeCompare(b.row.employee))
 }
