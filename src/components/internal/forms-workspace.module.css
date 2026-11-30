@@ -24,11 +24,18 @@
 .blanks img { width: 100%; aspect-ratio: 4 / 3; object-fit: cover; object-position: top; border-bottom: 1px solid var(--cr-line); }
 .blankTitle { display: flex; align-items: start; gap: 10px; padding: 12px; font-weight: 600; }.blankTitle > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .blanks button { margin: 0 12px 12px; }
-.chooser { display: grid; gap: 12px; margin-block: 20px; }.chooser button { justify-content: start; text-align: left; }
+.start { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }.start > * { min-width: 0; }.start > :is(fieldset,.startActions,div:nth-last-child(2)) { grid-column: 1 / -1; }
+.start :is(legend,div > label) { display: block; font-weight: 600; margin-bottom: 8px; }.start :is(input:not([type=radio]),select) { width: 100%; background: white; }
+.start fieldset label { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 8px 12px; border: 1px solid var(--cr-control); cursor: pointer; }.start fieldset label + label { border-top: 0; }
+.start fieldset label:has(:checked) { background: var(--cr-accent-wash); font-weight: 600; }.start fieldset input[type=radio] { width: 20px; height: 20px; min-height: 0; flex-shrink: 0; accent-color: var(--cr-accent-ink); }
+.modalFooter { margin-top: 20px; }
+/* The shared dialog style paints the last button red; a lone Cancel is never the main action. */
+.modal .modalFooter button:last-child { background: white; color: var(--cr-black); }
+.startActions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 4px; }
 .modal { margin: auto; width: min(38rem,calc(100% - 32px)); max-height: 85dvh; overflow: auto; padding: 24px; border: 1px solid var(--cr-black); border-radius: 0; }.modal::backdrop { background: #0008; }.modal h2 { font-size: 2rem; margin-bottom: 20px; }.modal input { display: block; width: 100%; }
 .print { display: none; }.print[hidden] { display: none !important; }
 @media (max-width: 640px) {
- .workspace { padding: 16px 12px; }.titleRow h1 { font-size: 2.5rem; }
+ .workspace { padding: 16px 12px; }.titleRow h1 { font-size: 2.5rem; }.start { grid-template-columns: minmax(0,1fr); }
 }
 @media (max-width: 340px) { .views { grid-template-columns: minmax(0,1fr); }}
 @media print { .screen { display: none !important; }.print { display: block; }.workspace { padding: 0; }.print textarea { min-height: 0; } }

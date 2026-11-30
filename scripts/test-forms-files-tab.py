@@ -71,15 +71,16 @@ with sync_playwright() as p:
     assert color(badge('hiring-application.xlsx')) == 'rgb(27, 122, 67)'
     shot(page, 'blank-desktop')
 
-    # Only the five digital types offer New form; a locked start asks for the code, then opens that form.
+    # Only the five digital types offer New form; a locked start asks for the code, then date, name and store in one dialog.
     expect(library(page, 'blank').locator('[data-forms-blank-new]')).to_have_count(5)
     expect(library(page, 'blank').locator('li:has(a[href$="/new-hire.pdf"]) button')).to_have_count(0)
     page.locator('[data-forms-blank-new=injury-report]').click()
     unlock(page)
-    expect(page.locator('[data-forms-heading]')).to_have_text('Injury report')
+    expect(page.get_by_role('dialog', name='Injury report')).to_be_visible()
     page.locator('#form-draft-store').select_option('CR3'); page.locator('#form-draft-date').fill('2026-10-05')
     page.locator('#form-draft-preparer').fill('Maria')
     page.get_by_role('button', name='Start new draft', exact=True).click()
+    expect(page.locator('[data-forms-heading]')).to_have_text('Injury report')
     page.locator('[data-form-editor] #form-field-employee').fill('Ana López')
 
     # Drafts and saved forms share one list and one search; status narrows it.
@@ -109,6 +110,9 @@ with sync_playwright() as p:
     confirm = page.get_by_role('dialog').get_by_role('button', name='Confirm', exact=True)
     expect(confirm.or_(page.locator('#form-draft-store:visible'))).to_be_visible()
     if confirm.is_visible(): confirm.click()
+    expect(page.locator('#form-draft-store')).to_have_value('CR3')
+    page.locator('#form-draft-preparer').fill('Maria')
+    page.get_by_role('button', name='Start new draft', exact=True).click()
     expect(page.locator('[data-forms-heading]')).to_have_text('Write-up')
 
     # Files is a tab that keeps its search text while other tabs are used.

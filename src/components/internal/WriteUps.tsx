@@ -5,7 +5,7 @@ import { WorkspaceVisibility, useWorkspaceVisible } from './WorkspaceVisibility'
 import { useNavigationProtection, useWorkTransitions } from './NavigationProtection'
 import { useShellTask } from './ShellTask'
 import { useInternalLanguage } from './InternalLanguage'
-import { CodeGate } from './CashOut'
+import { CodeGate, STORE_LABELS } from './CashOut'
 import { ErrorSummary, focusField } from './Feedback'
 import { InternalTheme } from './ui/Theme'
 import { Button, Paper } from './ui/controls'
@@ -13,11 +13,11 @@ import FormDraftWorkspace, { type FormDraftPayload, type FormEditorProps } from 
 import FormsList from './FormsList'
 import FilesWorkspace from './FilesWorkspace'
 import FileBadge from './FileBadge'
-import FormContent from './FormContent'
-import WriteUpPaper from './WriteUpPaper'
-import { DigitalPaperForm } from './DigitalForm'
+import PaperForm from './PaperForm'
 import { formIssues, type FormValue } from '@/lib/internal-tools/form-presentation'
 import { isWriteUpDraft } from '@/lib/internal-tools/writeup-draft'
+import { CASHOUT_STORES, type CashoutStore } from '@/lib/cashout-store'
+import { businessDate } from '@/lib/internal-tools/contracts'
 import { newDraft, type Draft } from '@/lib/internal-tools/drafts'
 import type { ReadyFormDraftSource } from '@/lib/internal-tools/form-drafts'
 import { fileKind } from '@/lib/files'
@@ -31,8 +31,9 @@ import styles from './forms-workspace.module.css'
 
 type Library = 'blank'|'saved'|'files'
 type FormData = WriteUpForm|DigitalForm
-type Slot = {type:SavedFormType;id:string;initial?:Draft<FormDraftPayload<FormData>>}
+type Slot = {type:SavedFormType;id:string;initial:Draft<FormDraftPayload<FormData>>}
 type RecordSelection = {type:SavedFormType;id:string;doc:WriteUpDoc|DigitalFormDoc|null}
+const STORE_KEY = 'cr-forms-store'
 const LIBRARIES: Library[] = ['blank','saved','files']
 const emptyWriteUp = (date:string):WriteUpForm => ({date,employee:'',manager:'',violations:[],otherSpecify:'',actions:[],incident:'',incidentCont:'',expected:'',employeeComments:'',employeeSignature:'',employeeSignedDate:'',managerSignature:'',managerSignedDate:''})
 const asValue = (type:SavedFormType,form:FormData):FormValue => type==='write-up'?{type,form:form as WriteUpForm}:{type,form:form as DigitalForm}
@@ -59,7 +60,7 @@ export default function WriteUps() {
   const [slot,setSlot]=useState<Slot|null>(null), slotRef=useRef(slot);slotRef.current=slot
   const [activeDraft,setActiveDraft]=useState<Draft<FormDraftPayload<FormData>>|null>(null)
   const [selection,setSelection]=useState<RecordSelection|null>(null), selectionRef=useRef(selection);selectionRef.current=selection
-  const [chooser,setChooser]=useState(false), [resume,setResume]=useState<ReadyFormDraftSource|null>(null), [deleting,setDeleting]=useState<SavedFormRow|null>(null)
+  const [starting,setStarting]=useState<SavedFormType|'choose'|null>(null), [resume,setResume]=useState<ReadyFormDraftSource|null>(null), [deleting,setDeleting]=useState<SavedFormRow|null>(null)
   const [draftRefresh,setDraftRefresh]=useState(0)
   const filesShown=visible&&pane==='library'&&library==='files', [filesVisited,setFilesVisited]=useState(false)
   if(filesShown&&!filesVisited)setFilesVisited(true)
@@ -69,8 +70,9 @@ export default function WriteUps() {
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;requests.current.list++;requests.current.record++}},[])
   useEffect(()=>{
     requests.current.list++;requests.current.record++;mutationBusy.current=false;setBusy(false);setOpening(false);setLoading(false)
-    setChooser(false);setResume(null);setDeleting(null);setStatus(null)
-    if(token)setUnlocked(true)
+    setResume(null);setDeleting(null);setStatus(null)
+    // Unlocking inside the New form dialog continues it; locking closes it.
+    if(token)setUnlocked(true);else setStarting(null)
   },[session.generation,token])
   useEffect(()=>{
     const follow=()=>{
@@ -115,14 +117,23 @@ export default function WriteUps() {
   const onActiveChange=useCallback((draft:Draft<FormDraftPayload<FormData>>|null)=>{setActiveDraft(draft);setDraftRefresh(value=>value+1)},[])
   useShellTask('forms',{onLock:token?session.expire:undefined})
   useShellTask('forms-context',{context:!token?null:pane==='editor'&&activeDraft?`${activeDraft.context.storeId} · ${activeDraft.context.businessDate}`:pane==='record'&&selection?.doc?`${selection.type==='write-up'?'':(selection.doc.form as DigitalForm).store+' · '}${selection.doc.form.date}`:null})
-  useNavigationProtection({dirty:false,deviceSaved:true,busy,leave:()=>{requests.current.record++;setPane('library');setChooser(false);setResume(null);setDeleting(null)}})
+  useNavigationProtection({dirty:false,deviceSaved:true,busy,leave:()=>{requests.current.record++;setPane('library');setStarting(null);setResume(null);setDeleting(null)}})
 
-  function begin(type:SavedFormType, initial?:Draft<FormDraftPayload<FormData>>) {
+  function openDraft(type:SavedFormType, initial:Draft<FormDraftPayload<FormData>>) {
+    setSlot({type,id:crypto.randomUUID(),initial});setActiveDraft(null);setPane('editor');setStarting(null);setResume(null);setStatus(null);focusHeading()
+  }
+  function resumeDraft(type:SavedFormType, initial:Draft<FormDraftPayload<FormData>>) {
     if(mutationBusy.current)return
-    setChooser(false);setResume(null)
-    void transitions.change(()=>{
-      setSlot({type,id:crypto.randomUUID(),initial});setActiveDraft(null);setPane('editor');setChooser(false);setResume(null);setStatus(null);focusHeading()
-    })
+    setResume(null)
+    void transitions.change(()=>openDraft(type,initial))
+  }
+  function startNew(choice:SavedFormType|'choose') {
+    if(mutationBusy.current)return
+    // Ask about open work before anything is typed; the modal then keeps that work unchanged.
+    void transitions.change(()=>setStarting(choice))
+  }
+  function closeEditor() {
+    setSlot(null);onActiveChange(null);setFilter({...NO_FILTER,status:'draft'});show('saved')
   }
   async function readRecord(row:Pick<SavedFormRow,'type'|'id'>,show=true) {
     const auth=credential();if(!auth.token)return
@@ -209,7 +220,7 @@ export default function WriteUps() {
   const printable=pane==='record'?recordValue:pane==='editor'&&activeDraft?asValue(slot!.type,activeDraft.payload.form):null
   return <><InternalTheme><div className={styles.workspace}>
     <div className={styles.screen}>
-      <div className={styles.titleRow}><h1>{t('shell.forms')}</h1>{token&&<Button data-forms-new onClick={()=>setChooser(true)} disabled={busy} variant="primary">{t('formsWorkspace.new')}</Button>}</div>
+      <div className={styles.titleRow}><h1>{t('shell.forms')}</h1>{token&&<Button data-forms-new onClick={()=>startNew('choose')} disabled={busy} variant="primary">{t('formsWorkspace.new')}</Button>}</div>
       <nav aria-label={t('formsWorkspace.navigation')} className={styles.views}>{LIBRARIES.map(value=><a key={value} data-local-view="true" href={`#${value}`} aria-current={pane==='library'&&library===value?'page':undefined} onClick={event=>navigate(event,value)}>{t(`formsWorkspace.${value}`)}</a>)}</nav>
       {token&&activeDraft&&pane!=='editor'&&<div className={styles.resumeBar}><p>{t('formsWorkspace.active',{type:t(`forms.type.${slot!.type}`),date:activeDraft.context.businessDate!,store:activeDraft.context.storeId})}</p><Button data-forms-return-draft onClick={()=>{setPane('editor');focusHeading()}}>{t('formsWorkspace.returnDraft')}</Button></div>}
       <h2 ref={heading} tabIndex={-1} data-forms-heading className={styles.heading}>{pane==='editor'&&slot?t(`forms.type.${slot.type}`):pane==='record'?t('formsWorkspace.record'):t(`formsWorkspace.${library}`)}</h2>
@@ -218,7 +229,7 @@ export default function WriteUps() {
         {status&&<p role="status" className={styles.status}>{t(status.key,status.params)}</p>}
         {unlocked&&<>
           <section hidden={pane!=='library'||library!=='saved'} data-forms-library="saved"><FormsList list={list} failed={loadFailed} loading={loading} busy={busy} filter={filter} setFilter={setFilter} refreshKey={draftRefresh} onRefresh={()=>void refresh()} onOpen={row=>void readRecord(row)} onDelete={row=>{setStatus(null);setDeleting(row)}} onResume={setResume}/></section>
-          <section hidden={pane!=='editor'} data-form-editor>{slot&&<ActiveForm key={slot.id} slot={slot} busy={busy} onActiveChange={onActiveChange} onSave={save}/>}</section>
+          <section hidden={pane!=='editor'} data-form-editor>{slot&&<ActiveForm key={slot.id} slot={slot} busy={busy} onActiveChange={onActiveChange} onClose={closeEditor} onSave={save}/>}</section>
           <section hidden={pane!=='record'} data-form-record data-form-record-type={selection?.type} data-form-record-id={selection?.id}>
             <div className={styles.actions}><Button onClick={()=>{show('saved');void refresh()}}>{t('formsWorkspace.back')}</Button><Button data-forms-print-action disabled={!recordValue} onClick={()=>window.print()}>{t('common.print')}</Button>{selection?.doc&&<Button disabled={busy} onClick={()=>{setStatus(null);setDeleting(summary(selection.type,selection.id,selection.doc!.form,selection.doc!.label))}}>{t('formsWorkspace.deleteForm')}</Button>}</div>
             {opening&&<p role="status">{t('common.loading')}</p>}
@@ -227,25 +238,25 @@ export default function WriteUps() {
               <LabelEditor key={`${selection.type}:${selection.id}`} doc={selection.doc} busy={busy} onSave={labelRecord}/>
               <p className="my-3">{t('formsWorkspace.immutable')}</p>
               {selection.type==='write-up'&&<p className="my-3">{t('formsWorkspace.storeUnavailable')}</p>}
-              <Paper emphasis="active"><FormContent value={recordValue} idPrefix="saved-form"/></Paper>
+              <Paper emphasis="active"><PaperForm value={recordValue} idPrefix="saved-form"/></Paper>
             </>}
           </section>
         </>}
       </div>
-      <section hidden={pane!=='library'||library!=='blank'} data-forms-library="blank"><BlankForms busy={busy} onNew={begin}/></section>
+      <section hidden={pane!=='library'||library!=='blank'} data-forms-library="blank"><BlankForms busy={busy} onNew={startNew}/></section>
       {filesVisited&&<WorkspaceVisibility.Provider value={filesShown}><section hidden={!filesShown} data-forms-library="files"><FilesWorkspace/></section></WorkspaceVisibility.Provider>}
-      {visible&&token&&chooser&&<Modal title={t('formsWorkspace.choose')} onClose={()=>setChooser(false)}><div className={styles.chooser}>{SAVED_FORM_TYPES.map(type=><Button key={type} data-forms-new-type={type} disabled={busy} onClick={()=>begin(type)}><span><strong>{t(`forms.type.${type}`)}</strong><span className="block font-normal mt-2">{t(`formsWorkspace.purpose.${type}`)}</span></span></Button>)}</div></Modal>}
-      {visible&&token&&resume&&<ResumeDialog source={resume} busy={busy} onClose={()=>setResume(null)} onResume={preparer=>begin(resume.formType,newDraft(resume.draft.context,preparer,resume.draft.payload,{source:resume.draft}))}/>}
+      {visible&&starting&&<StartDialog type={starting==='choose'?null:starting} unlocked={!!token} busy={busy} onUnlock={session.unlock} onClose={()=>setStarting(null)} onStart={openDraft}/>}
+      {visible&&token&&resume&&<ResumeDialog source={resume} busy={busy} onClose={()=>setResume(null)} onResume={preparer=>resumeDraft(resume.formType,newDraft(resume.draft.context,preparer,resume.draft.payload,{source:resume.draft}))}/>}
       {visible&&token&&deleting&&<Modal footer={false} title={t('forms.deleteTitle')} onClose={()=>{if(!busy){setDeleting(null);setStatus(null)}}}><p>{t(`forms.type.${deleting.type}`)} · {deleting.employee} · {deleting.date}{deleting.store&&` · ${deleting.store}`}</p><p className="my-3">{t('forms.deleteDescription')}</p>{status&&<p role="alert">{t(status.key,status.params)}</p>}<div className={styles.actions}><Button autoFocus disabled={busy} onClick={()=>setDeleting(null)}>{t('feedback.cancel')}</Button><Button variant="primary" disabled={busy} onClick={deleteRecord}>{t('forms.delete')}</Button></div></Modal>}
     </div>
     </div></InternalTheme>
-    <div className={styles.print} data-forms-print hidden={!token||!printable}>{printable&&(printable.type==='write-up'?<WriteUpPaper form={printable.form}/>:<DigitalPaperForm type={printable.type} form={printable.form}/>)}</div>
+    <div className={styles.print} data-forms-print hidden={!token||!printable}>{printable&&<PaperForm value={printable} print idPrefix="print-form"/>}</div>
   </>
 }
 
-function ActiveForm({slot,busy,onActiveChange,onSave}:{slot:Slot;busy:boolean;onActiveChange:(draft:Draft<FormDraftPayload<FormData>>|null)=>void;onSave:(type:SavedFormType,form:FormData,editor:FormEditorProps<FormData>)=>void}) {
+function ActiveForm({slot,busy,onActiveChange,onClose,onSave}:{slot:Slot;busy:boolean;onClose:()=>void;onActiveChange:(draft:Draft<FormDraftPayload<FormData>>|null)=>void;onSave:(type:SavedFormType,form:FormData,editor:FormEditorProps<FormData>)=>void}) {
   const validate=useCallback((value:unknown):value is FormData=>slot.type==='write-up'?isWriteUpDraft(value):isDigitalForm(value,slot.type),[slot.type])
-  return <FormDraftWorkspace<FormData> formType={slot.type} title={slot.type==='write-up'?'formDrafts.writeUpTitle':`formDrafts.${slot.type}Title`} initialDraft={slot.initial} onActiveChange={onActiveChange} busy={busy} validateForm={validate} createForm={(date,context)=>slot.type==='write-up'?emptyWriteUp(date):{...emptyDigitalForm(slot.type,date),store:context.store,preparedBy:context.preparer}}>
+  return <FormDraftWorkspace<FormData> initialDraft={slot.initial} onActiveChange={onActiveChange} onClose={onClose} busy={busy} validateForm={validate}>
     {editor=><Editor key={editor.draft.id} type={slot.type} editor={editor} busy={busy} onSave={form=>onSave(slot.type,form,editor)}/>}
   </FormDraftWorkspace>
 }
@@ -268,7 +279,7 @@ function Editor({type,editor,busy,onSave}:{type:SavedFormType;editor:FormEditorP
     {review&&<p className={styles.notice}>{t('formsWorkspace.immutable')}</p>}
     {!review&&<p className="my-3">{t('formsWorkspace.requiredHelp')}</p>}
     {attempted&&!review&&<ErrorSummary issues={issues.map(issue=>({fieldId:`form-field-${issue.field}`,message:issue.message}))}/>}
-    <Paper emphasis="active"><fieldset disabled={busy||alreadySaved} className="min-w-0"><div data-form-review={review||undefined}><FormContent value={asValue(type,form)} showContext={false} onChange={!review&&!alreadySaved?change:undefined} issues={attempted?issues:[]} onEditSection={review?section=>{setReview(false);requestAnimationFrame(()=>document.getElementById(`form-section-${section}`)?.focus())}:undefined}/></div></fieldset></Paper>
+    <Paper emphasis="active"><fieldset disabled={busy||alreadySaved} className="min-w-0"><div data-form-review={review||undefined}><PaperForm value={asValue(type,form)} showContext={false} onChange={!review&&!alreadySaved?change:undefined} issues={attempted?issues:[]}/></div></fieldset></Paper>
     <div className={styles.actions}>{review&&<Button disabled={busy} onClick={()=>{setReview(false);focus()}}>{t('formsWorkspace.editAnswers')}</Button>}<Button type="submit" variant="primary" busy={busy} disabled={alreadySaved}>{t(review?'formsWorkspace.save':'formsWorkspace.reviewAction')}</Button></div>
   </form>
 }
@@ -294,7 +305,35 @@ function BlankForms({busy,onNew}:{busy:boolean;onNew:(type:SavedFormType)=>void}
 function Modal({title,children,onClose,footer=true}:{title:string;children:ReactNode;onClose:()=>void;footer?:boolean}) {
   const {t}=useInternalLanguage(), dialog=useRef<HTMLDialogElement>(null)
   useEffect(()=>{const trigger=document.activeElement as HTMLElement|null,element=dialog.current!;element.showModal();return()=>{element.close();if(trigger?.isConnected)trigger.focus()}},[])
-  return <dialog ref={dialog} className={styles.modal} aria-label={title} onCancel={event=>{event.preventDefault();onClose()}}><h2>{title}</h2>{children}{footer&&<div className="mt-5"><Button onClick={onClose}>{t('feedback.cancel')}</Button></div>}</dialog>
+  return <dialog ref={dialog} className={styles.modal} aria-label={title} onCancel={event=>{event.preventDefault();onClose()}}><h2>{title}</h2>{children}{footer&&<div className={styles.modalFooter}><Button onClick={onClose}>{t('feedback.cancel')}</Button></div>}</dialog>
+}
+/** Everything a new form needs before its first field. `type` is null when the person still has to pick one. */
+function StartDialog({type:preset,unlocked,busy,onUnlock,onClose,onStart}:{type:SavedFormType|null;unlocked:boolean;busy:boolean;onUnlock:(token:string)=>void;onClose:()=>void;onStart:(type:SavedFormType,draft:Draft<FormDraftPayload<FormData>>)=>void}) {
+  const {t}=useInternalLanguage()
+  return <Modal footer={!unlocked} title={t(preset?`forms.type.${preset}`:'formsWorkspace.new')} onClose={onClose}>
+    {unlocked?<StartFields preset={preset} busy={busy} onClose={onClose} onStart={onStart}/>:<CodeGate onUnlock={onUnlock} title={t('formsWorkspace.new')}/>}
+  </Modal>
+}
+function StartFields({preset,busy,onClose,onStart}:{preset:SavedFormType|null;busy:boolean;onClose:()=>void;onStart:(type:SavedFormType,draft:Draft<FormDraftPayload<FormData>>)=>void}) {
+  const {t}=useInternalLanguage(),[type,setType]=useState(preset),[date,setDate]=useState(()=>new Date().toLocaleDateString('en-CA')),[name,setName]=useState('')
+  // Never guess a store: the first form on a device asks, later ones reuse the answer.
+  const [store,setStore]=useState<CashoutStore|''>(()=>{try{return CASHOUT_STORES.find(value=>value===localStorage.getItem(STORE_KEY))??''}catch{return ''}})
+  useEffect(()=>{if(preset)requestAnimationFrame(()=>document.getElementById('form-draft-preparer')?.focus())},[preset])
+  const day=businessDate(date), preparer=name.trim()
+  function submit(event:FormEvent) {
+    event.preventDefault()
+    if(busy||!type||!day||!preparer||!store)return
+    try{localStorage.setItem(STORE_KEY,store)}catch{/* asks again next time */}
+    const form:FormData=type==='write-up'?emptyWriteUp(day):{...emptyDigitalForm(type,day),store,preparedBy:preparer}
+    onStart(type,newDraft<FormDraftPayload<FormData>>({task:'form',formType:type,storeId:store,businessDate:day},preparer,{form,savedId:null}))
+  }
+  return <form onSubmit={submit} className={styles.start}>
+    {!preset&&<fieldset><legend>{t('forms.type')}</legend>{SAVED_FORM_TYPES.map(value=><label key={value} data-forms-new-type={value}><input type="radio" name="form-draft-type" required checked={type===value} onChange={()=>setType(value)}/>{t(`forms.type.${value}`)}</label>)}</fieldset>}
+    <div><label htmlFor="form-draft-date">{t('common.date')}</label><input id="form-draft-date" type="date" required value={date} onChange={event=>setDate(event.target.value)}/></div>
+    <div><label htmlFor="form-draft-preparer">{t('files.yourName')}</label><input id="form-draft-preparer" required pattern=".*\S.*" maxLength={120} autoComplete="name" value={name} onChange={event=>setName(event.target.value)}/></div>
+    <div><label htmlFor="form-draft-store">{t('common.store')}</label><select id="form-draft-store" required value={store} onChange={event=>setStore(event.target.value as CashoutStore|'')}><option value="">{t('files.chooseStore')}</option>{CASHOUT_STORES.map(value=><option key={value} value={value}>{STORE_LABELS[value]}</option>)}</select></div>
+    <div className={styles.startActions}><Button onClick={onClose}>{t('feedback.cancel')}</Button><Button type="submit" variant="primary" disabled={busy}>{t('drafts.startNew')}</Button></div>
+  </form>
 }
 function ResumeDialog({source,busy,onClose,onResume}:{source:ReadyFormDraftSource;busy:boolean;onClose:()=>void;onResume:(preparer:string)=>void}) {
   const {t}=useInternalLanguage(),[preparer,setPreparer]=useState(source.draft.preparer)

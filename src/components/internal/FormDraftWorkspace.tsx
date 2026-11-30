@@ -3,18 +3,13 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { STORE_LABELS } from './CashOut'
-import DraftChooser, { downloadDraftSource } from './DraftChooser'
-import { LabeledInput, focusField } from './Feedback'
+import { downloadDraftSource } from './DraftChooser'
 import { useInternalLanguage } from './InternalLanguage'
 import { useNavigationProtection, useWorkTransitions } from './NavigationProtection'
-import { CASHOUT_STORES, type CashoutStore } from '@/lib/cashout-store'
-import { businessDate, type Json } from '@/lib/internal-tools/contracts'
-import { saveDraft, type Draft, type DraftContext } from '@/lib/internal-tools/drafts'
-import type { TranslationKey } from '@/lib/internal-tools/i18n'
+import type { Json } from '@/lib/internal-tools/contracts'
+import { saveDraft, type Draft } from '@/lib/internal-tools/drafts'
 
-const field = 'mt-1 block min-h-11 rounded-lg border border-gray-300 bg-white px-3 py-2 text-base text-gray-900 disabled:bg-gray-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-zinc-900'
 const small = 'min-h-11 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-900 hover:bg-gray-50'
-const today = () => new Date().toLocaleDateString('en-CA')
 
 /** The stored draft: the form plus the server record it became, so a reload cannot quietly save it twice. */
 export type FormDraftPayload<F> = { form: F; savedId: string | null }
@@ -36,25 +31,21 @@ export function formDraftValidator<F>(validForm: (value: unknown) => value is F)
 }
 
 /**
- * Store/date/preparer chooser plus device autosave and leave-page protection for one paper form type.
+ * Device autosave and leave-page protection for one open form draft.
  * Saved drafts stay on the device (no disposal until DEC-03) and remember their record, so resuming one warns first.
  */
-export default function FormDraftWorkspace<F extends Json>({ formType, title, createForm, validateForm, children, initialDraft, onActiveChange, busy = false }: {
-  formType: string
-  initialDraft?: Draft<FormDraftPayload<F>>
-  onActiveChange?: (draft: Draft<FormDraftPayload<F>> | null) => void
-  busy?: boolean
-  title: TranslationKey
-  createForm: (date: string, context: { store: CashoutStore; preparer: string }) => F
+export default function FormDraftWorkspace<F extends Json>({ initialDraft, validateForm, onActiveChange, onClose, busy = false, children }: {
+  initialDraft: Draft<FormDraftPayload<F>>
   validateForm: (value: unknown) => value is F
+  onActiveChange?: (draft: Draft<FormDraftPayload<F>> | null) => void
+  /** Runs only after the draft is safely on the device. */
+  onClose: () => void
+  busy?: boolean
   children: (props: FormEditorProps<F>) => React.ReactNode
 }) {
   type T = FormDraftPayload<F>
   const validate = useMemo(() => formDraftValidator(validateForm), [validateForm])
   const { t } = useInternalLanguage()
-  const [store, setStore] = useState<CashoutStore>('CR3')
-  const [date, setDate] = useState(today)
-  const [preparer, setPreparer] = useState('')
   const [active, setActive] = useState<Draft<T> | null>(null)
   const activeRef = useRef<Draft<T> | null>(null)
   const [storageFailed, setStorageFailed] = useState(false)
@@ -62,16 +53,12 @@ export default function FormDraftWorkspace<F extends Json>({ formType, title, cr
   const [dirty, setDirty] = useState(false)
   const transitions = useWorkTransitions()
 
-  const context = useMemo<DraftContext | null>(() => {
-    const parsed = businessDate(date)
-    return parsed ? { task: 'form', formType, storeId: store, businessDate: parsed } : null
-  }, [formType, store, date])
-
-
   const write = useCallback((payload: T): boolean => {
     const current = activeRef.current
     if (!current) return false
-    const draft = { ...current, updatedAt: new Date().toISOString(), payload }
+    // A device clock can be corrected backwards; a draft dated before its own creation would be refused.
+    const now = new Date().toISOString()
+    const draft = { ...current, updatedAt: now < current.createdAt ? current.createdAt : now, payload }
     activeRef.current = draft
     setActive(draft)
     try {
@@ -98,19 +85,14 @@ export default function FormDraftWorkspace<F extends Json>({ formType, title, cr
     checkpoint: () => !activeRef.current || write(activeRef.current.payload),
     leave: () => { activeRef.current = null; setActive(null); setDirty(false) } })
 
-  const open = (draft: Draft<T>) => {
-    if (draft.context.task !== 'form' || draft.context.formType !== formType || !draft.context.businessDate) return
-    setStore(draft.context.storeId)
-    setDate(draft.context.businessDate)
-    setLastSavedAt(null)
-    activeRef.current = draft
-    setActive(draft)
-    write(draft.payload)
-    setDirty(false)
-  }
 
   useEffect(() => { onActiveChange?.(active) }, [active,onActiveChange])
-  useEffect(() => { if (initialDraft) open(initialDraft) }, [initialDraft])
+  useEffect(() => {
+    activeRef.current = initialDraft
+    write(initialDraft.payload)
+    setDirty(false)
+    // Only a different draft may replace the open one; rerunning for a new `write` would undo typing.
+  }, [initialDraft])  // eslint-disable-line react-hooks/exhaustive-deps
 
   const close = () => {
     const current = activeRef.current
@@ -118,7 +100,7 @@ export default function FormDraftWorkspace<F extends Json>({ formType, title, cr
     activeRef.current = null
     setActive(null)
     setDirty(false)
-    requestAnimationFrame(() => focusField('form-draft-preparer'))
+    onClose()
   }
 
   if (active) {
@@ -138,31 +120,5 @@ export default function FormDraftWorkspace<F extends Json>({ formType, title, cr
       </>
     )
   }
-
-  return (
-    <section aria-labelledby="form-draft-title" className="max-w-3xl print:hidden">
-      <h2 id="form-draft-title" className="text-lg font-semibold text-gray-900">{t(title)}</h2>
-      <p className="mt-1 text-sm text-gray-700">{t('formDrafts.intro')}</p>
-      <div className="mt-3 flex flex-wrap items-end gap-3">
-        <div>
-          <label htmlFor="form-draft-store" className="text-sm font-medium text-gray-700">{t('common.store')}</label>
-          <select id="form-draft-store" value={store} onChange={e => setStore(e.target.value as CashoutStore)} className={field}>
-            {CASHOUT_STORES.map(s => <option key={s} value={s}>{STORE_LABELS[s]}</option>)}
-          </select>
-        </div>
-        <div>
-          <label htmlFor="form-draft-date" className="text-sm font-medium text-gray-700">{t('common.date')}</label>
-          <input id="form-draft-date" type="date" value={date} onChange={e => setDate(e.target.value)} className={field} />
-        </div>
-        <div>
-          <LabeledInput id="form-draft-preparer" label={{ key: 'drafts.preparer' }} maxLength={120} value={preparer} onChange={e => setPreparer(e.target.value)} className={field} aria-describedby="form-draft-preparer-help" />
-          <p id="form-draft-preparer-help" className="mt-1 max-w-sm text-sm text-gray-600">{t('drafts.preparerHelp')}</p>
-        </div>
-      </div>
-      {storageFailed && <p role="alert" className="my-3 text-sm text-red-700">{t('drafts.storageUnavailable')}</p>}
-      {context
-        ? <DraftChooser context={context} preparer={preparer} createPayload={() => ({ form: createForm(context.businessDate!, { store, preparer }), savedId: null })} validate={validate} onOpen={open} />
-        : <p className="my-3 text-sm text-gray-700">{t('imports.pickDate')}</p>}
-    </section>
-  )
+  return null
 }

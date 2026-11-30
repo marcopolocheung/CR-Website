@@ -73,8 +73,8 @@ with sync_playwright() as p:
     expect(record).to_contain_text(LONG)
     expect(record).to_contain_text('Ana Lopez')
     expect(record).to_contain_text('Bob')
-    expect(record).to_contain_text('Attendance')
-    expect(record).to_contain_text('Verbal')
+    expect(record).to_contain_text('ATTENDANCE')
+    expect(record).to_contain_text('VERBAL')
     assert record.locator('[data-form-content] input,[data-form-content] textarea,[data-form-content] select').count() == 0, 'Saved original is editable'
     assert doc['form']['actions'] == ['verbal'] and doc['form']['violations'] == ['attendance','others']
     label = page.locator('#forms-label')
