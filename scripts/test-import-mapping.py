@@ -2,6 +2,7 @@
 import sys,csv,io,json
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright,expect
+import cash_sheet_steps as steps
 from import_browser_helpers import set_source, hours_review, hours_stage, hours_report
 BASE=sys.argv[1];assert urlparse(BASE).hostname in ('127.0.0.1','localhost')
 HEADERS=['Employee External Id','Employee','Job Title','In Date','Out Date','Total Hours','Regular Hours','Overtime Hours']
@@ -28,8 +29,8 @@ def run():
   context.route('https://*.workers.dev/**',reject)
   page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
   page.goto(BASE+'/internal/bookkeeping/');page.wait_for_load_state('networkidle')
-  page.locator('#cashout-code').fill('synthetic-import-token');page.get_by_role('button',name='Unlock',exact=True).tap();expect(page.locator('#cashout-store')).to_be_visible()
-  page.locator('#tab-hours').tap();page.locator('#hc-location').select_option(index=1);page.locator('#hc-start').fill('2026-10-24');page.locator('#hc-end').fill('2026-10-24');page.locator('#hc-preparer').fill('Synthetic manager')
+  steps.tab(page,'saved');steps.code(page,'synthetic-import-token')
+  steps.start(page,'hours','Synthetic manager','CR3','2026-10-24','2026-10-24')
   s=io.StringIO();w=csv.writer(s);w.writerow(HEADERS)
   for external in ('','source-one','source-two'):w.writerow([external,'Same Name','Cook','10/24/2026 08:00 AM','10/24/2026 04:00 PM','8','7.5','0.5'])
   set_source(page,'#hc-file',{'name':'identities.csv','mimeType':'text/csv','buffer':s.getvalue().encode()})

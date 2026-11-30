@@ -6,6 +6,7 @@ from pathlib import Path
 from import_browser_helpers import set_source
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
+import cash_sheet_steps as steps
 
 base = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:3017'
 assert urlparse(base).hostname in ('127.0.0.1', 'localhost'), 'Local server required'
@@ -58,6 +59,7 @@ with sync_playwright() as p:
     context.route('https://*.workers.dev/**', remote)
     page.goto(base + '/internal/bookkeeping/')
     page.wait_for_load_state('networkidle')
+    page.locator('[data-sheet-card=cash-out]').click()
     page.locator('#cashout-code').fill('synthetic-rejected-code')
     page.get_by_role('button', name='Unlock', exact=True).click()
     expect(page.locator('#cashout-code')).to_be_focused()
@@ -66,9 +68,8 @@ with sync_playwright() as p:
     expect(page.locator('#cashout-code')).to_have_attribute('aria-describedby', 'cashout-code-error')
     page.locator('#cashout-code').fill('synthetic-feedback-token')
     page.get_by_role('button', name='Unlock', exact=True).click()
-    page.locator('#draft-preparer').fill('Feedback test preparer')
-    page.get_by_role('button', name='Start new draft', exact=True).click()
-    feedback = page.locator('[data-save-state]')
+    steps.fill_start(page, 'Feedback test preparer', 'CR3', '2026-10-20')
+    feedback = page.locator('#cashout-editor [data-save-state]')
     expect(feedback).to_have_attribute('data-save-state', 'device')
     expect(feedback).to_contain_text('Saved on this device')
     page.get_by_label('Cashier name', exact=True).first.fill('Original cashier')
@@ -95,33 +96,39 @@ with sync_playwright() as p:
     expect(clear).to_be_focused()
     page.get_by_role('button', name='English', exact=True).click()
     # Missing context focuses the actual field, preserves unrelated edits, and exposes a summary link.
-    page.locator('#tab-sales').click()
+    steps.start(page, 'sales', 'Original', 'CR3', '2026-10-20')
     page.locator('#sc-first').fill('Original preparer')
-    page.locator('#sc-date').fill('2026-10-20')
+    page.locator('#sc-date').fill('')
     fixtures = json.loads(subprocess.check_output(['node','--import','jiti/register','scripts/create-import-fixtures.ts'], cwd=Path(__file__).resolve().parent.parent))
     for slot in ('general','lunch','dinner'):
         set_source(page,'#sc-file-'+slot,{'name':slot+'.xlsx','mimeType':'application/octet-stream','buffer':base64.b64decode(fixtures[slot])})
+    chosen = page.locator('#sc-location').input_value()
     page.locator('#sc-prepare').click()
-    expect(page.locator('#sc-location')).to_be_focused()
-    expect(page.locator('#sc-location')).to_have_attribute('aria-invalid', 'true')
+    expect(page.locator('#sc-date')).to_be_focused()
+    expect(page.locator('#sc-date')).to_have_attribute('aria-invalid', 'true')
     expect(page.locator('#sc-first')).to_have_value('Original preparer')
-    expect(page.locator('#sc-date')).to_have_value('2026-10-20')
+    expect(page.locator('#sc-location')).to_have_value(chosen)
     page.get_by_role('button', name='Español', exact=True).tap()
-    expect(page.locator('#panel-sales [role=alert]')).to_contain_text('Seleccione una ubicación.')
+    expect(page.locator('#panel-sales [role=alert]')).to_contain_text('Seleccione una fecha.')
     page.locator('#panel-sales [role=alert] a').click()
-    expect(page.locator('#sc-location')).to_be_focused()
-    page.locator('#tab-cash-out').click()
+    expect(page.locator('#sc-date')).to_be_focused()
+    steps.reopen(page, 'cash-out')
     mode['hold'] = True
-    page.get_by_role('button', name='Guardar día', exact=True).click()
+    steps.save_day(page)
     expect(feedback).to_have_attribute('data-save-state', 'sending')
     assert pending
-    # Editing while a save is in flight must not label the newer values as server-saved.
-    page.get_by_label('Nombre del cajero', exact=True).first.fill('Newer unsaved cashier')
+    # Nothing can be edited while a save is in flight, and a later edit is not labelled server-saved.
+    expect(page.locator('#cashout-editor input:visible')).to_have_count(0)
+    expect(page.get_by_role('button', name='Editar hoja', exact=True).filter(visible=True)).to_be_disabled()
     held, headers = pending.pop()
     mode['hold'] = False
     held.fulfill(status=200, json={'ok': True}, headers=headers)
+    expect(feedback).to_have_attribute('data-save-state', 'server')
+    steps.edit(page)
+    page.get_by_label('Nombre del cajero', exact=True).first.fill('Newer unsaved cashier')
     expect(feedback).to_have_attribute('data-save-state', 'device')
-    expect(page.get_by_label('Nombre del cajero', exact=True).first).to_have_value('Newer unsaved cashier')
+    page.locator('#cashout-review').click()
+    expect(page.locator('#cashout-editor #am-0-name, #cashout-editor [data-cashier-card]').first).to_contain_text('Newer unsaved cashier')
     page.get_by_role('button', name='Guardar día', exact=True).click()
     expect(page.locator('[data-cash-comparison]:visible')).to_be_visible()
     page.get_by_role('button',name='Revisar reemplazo',exact=True).click()
@@ -136,18 +143,15 @@ with sync_playwright() as p:
     expect(feedback).to_contain_text('No se pudo actualizar el historial')
     mode['history_fail'] = False
     # A change of record context invalidates the last acknowledged indicator.
-    open_cash_detail(page, 'context')
-    page.get_by_role('button', name='Elegir otro borrador', exact=True).click()
-    if page.get_by_role('dialog').is_visible():
-        page.get_by_role('dialog').get_by_role('button', name='Confirmar', exact=True).click()
-    page.locator('#cashout-date').fill('2026-10-19')
-    page.get_by_role('button', name='Empezar un borrador nuevo', exact=True).click()
+    steps.leave_count(page)
+    steps.start(page, 'cash-out', 'Feedback test preparer', 'CR3', '2026-10-19')
     expect(feedback).to_have_attribute('data-save-state', 'device')
     mode['fail'] = True
-    page.get_by_role('button', name='Guardar día', exact=True).click()
+    steps.save_day(page)
     expect(feedback).to_have_attribute('data-save-state', 'waiting')
     expect(feedback).to_contain_text('El resultado del guardado es incierto')
     mode['fail'] = False
+    steps.edit(page)
     # Device failures remain distinct and retain the visible edit.
     page.evaluate("() => { Storage.prototype.setItem = function() { throw new DOMException('quota', 'QuotaExceededError') } }")
     page.get_by_label('Nombre del cajero', exact=True).first.fill('Keep after quota failure')

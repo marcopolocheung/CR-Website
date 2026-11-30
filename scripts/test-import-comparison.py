@@ -4,6 +4,7 @@ import fitz
 from pathlib import Path
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright,expect
+import cash_sheet_steps as steps
 BASE=sys.argv[1];assert urlparse(BASE).hostname in ('127.0.0.1','localhost')
 ROOT=Path(__file__).resolve().parent.parent
 ART=ROOT/'docs/internal-tools-overhaul/evidence/step-10/screens';ART.mkdir(parents=True,exist_ok=True)
@@ -32,9 +33,8 @@ def run():
   def reject(r):remote.append(r.request.url);r.abort()
   context.route('https://*.workers.dev/**',reject)
   page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
-  page.goto(BASE+'/internal/bookkeeping/');page.wait_for_load_state('networkidle');page.locator('#cashout-code').fill('synthetic-comparison-token');page.get_by_role('button',name='Unlock',exact=True).tap();expect(page.locator('#cashout-store')).to_be_visible()
-  page.locator('#tab-comparison').tap();page.locator('#comparison-start').fill('2026-10-01');page.locator('#comparison-end').fill('2026-10-31');page.locator('#comparison-preparer').fill('Synthetic comparison reviewer')
-  page.locator('#comparison-load').tap();expect(page.locator('#comparison-run')).to_be_enabled();page.locator('#comparison-run').tap()
+  page.goto(BASE+'/internal/bookkeeping/');page.wait_for_load_state('networkidle');steps.start(page,'comparison','Synthetic comparison reviewer','both','2026-10-01','2026-10-31',token='synthetic-comparison-token')
+  expect(page.locator('#comparison-run')).to_be_enabled();page.locator('#comparison-run').tap()
   expect(page.locator('#comparison-result-title')).to_have_text('Observed scheduled versus actual hours')
   expect(page.locator('#panel-comparison')).to_contain_text('Published assignments have no reviewed shared identity')
   page.locator('[data-comparison-controls] > summary').click()
@@ -63,7 +63,7 @@ def run():
   with tempfile.TemporaryDirectory() as temp:
    pdf=Path(temp)/'comparison.pdf';page.emulate_media(media='print');page.pdf(path=str(pdf),format='Letter',print_background=True,margin={'top':'0.35in','bottom':'0.35in','left':'0.35in','right':'0.35in'});page.emulate_media(media='screen')
    document=fitz.open(pdf);text=' '.join(' '.join(p.get_text() for p in document).split())
-   assert 'Observed scheduled versus actual hours' in text and 'Combined hours by shared employee' in text
+   assert 'SCHEDULED VS ACTUAL HOURS' in text and 'Combined hours by shared employee' in text
    assert 'Explicit shared identity' in text and 'unique mapped identities: 1' in text
    assert 'Load reviewed sources and schedules' not in text
    for printed_page in document:
@@ -73,8 +73,9 @@ def run():
   page.evaluate("window.dispatchEvent(new Event('afterprint'))");expect(page.locator('#comparison-result-title')).to_have_text('Comparación observada de horario y horas reales')
   page.get_by_role('button',name='English',exact=True).tap()
   saved_fixtures=copy.deepcopy(fixtures)
+  def edit():page.locator('[data-comparison-edit]').click()
   def reload_compare():
-   page.locator('#comparison-load').click();page.get_by_role('dialog').locator('button').last.click();expect(page.locator('#comparison-run')).to_be_enabled();page.locator('#comparison-run').click()
+   edit();page.locator('#comparison-load').click();page.get_by_role('dialog').locator('button').last.click();expect(page.locator('#comparison-run')).to_be_enabled();page.locator('#comparison-run').click()
   # Explicit reviewed OFF mappings yield real zero; a missing publication stays unavailable.
   for store in ('CR2','CR3'):
    pub=fixtures[store]['page']['publications'][0];pub['fingerprint']='sha256:'+'c'*64;pub['people'][0]['key']='pub:'+'c'*64+':0';pub['assignments']=[]
@@ -93,12 +94,15 @@ def run():
   fixtures.clear();fixtures.update(copy.deepcopy(saved_fixtures));duplicate=copy.deepcopy(fixtures['CR3']['imports'][0]);duplicate['id']='synthetic-duplicate-source';fixtures['CR3']['imports'].append(duplicate)
   reload_compare();expect(page.locator('[data-comparison-store=CR3] td').first).to_have_text('Not available');expect(page.locator('#panel-comparison')).to_contain_text('2 duplicate')
   fixtures.clear();fixtures.update(copy.deepcopy(saved_fixtures));reload_compare()
-  page.locator('#comparison-end').fill('2026-10-30');expect(page.locator('#comparison-run')).to_be_disabled()
+  edit();page.locator('#comparison-end').fill('2026-10-30');expect(page.locator('#comparison-run')).to_be_disabled()
   state['fail']=True;page.locator('#comparison-load').tap();page.get_by_role('dialog').locator('button').last.tap();expect(page.locator('#panel-comparison')).to_contain_text('unavailable or not configured')
-  expect(page.locator('#comparison-result-title')).to_be_visible();expect(page.locator('#panel-comparison')).to_contain_text('2026-10-01 to 2026-10-31')
   expect(page.locator('#comparison-end')).to_have_value('2026-10-30')
-  page.locator('#tab-cash-out').tap();page.locator('#draft-preparer').fill('Synthetic handoff');page.get_by_role('button',name='Start new draft',exact=True).tap();page.locator('[data-shell-lock]').tap();page.locator('#tab-comparison').tap()
+  page.locator('[data-comparison-back]').tap();expect(page.locator('#comparison-result-title')).to_be_visible();expect(page.locator('#panel-comparison')).to_contain_text('2026-10-01 to 2026-10-31')
+  expect(page.locator('#comparison-end')).to_have_value('2026-10-30')
+  # Locking hides the report and its sources but keeps what was asked for.
+  steps.start(page,'cash-out','Synthetic handoff','CR3','2026-10-20');page.locator('[data-shell-lock]').tap();expect(page.locator('[data-shell-lock]')).to_be_disabled()
   expect(page.locator('#comparison-result-title')).not_to_be_visible();expect(page.locator('#comparison-end')).to_have_value('2026-10-30')
+  steps.tab(page,'saved');steps.code(page,'synthetic-comparison-token');steps.reopen(page,'comparison');expect(page.locator('#comparison-end')).to_have_value('2026-10-30')
   from urllib.request import urlopen
   targets=json.load(urlopen('http://127.0.0.1:9341/json/list'));target=next(item['id'] for item in targets if item.get('url')==page.url)
   subprocess.run(['rea-project','run','--project',str(ROOT),'--','inspect-web-page','http://127.0.0.1:9341',target,'--include-accessibility-text','--include-storage-keys','--json'],check=True,stdout=subprocess.DEVNULL)

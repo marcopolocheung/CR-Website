@@ -83,7 +83,7 @@ function Lookup() {
     {!session.token && visible && <CodeGate onUnlock={session.unlock} title={t('cash.lookup.title')} />}
     <div hidden={!session.token}>
       <div className="print:hidden">
-        <a href={`${base}/internal/bookkeeping#cash-out`}>{t('cash.lookup.return')}</a>
+        <a href={`${base}/internal/bookkeeping#count`}>{t('cash.lookup.return')}</a>
         <p>{t('cash.lookup.retention')}</p>
         <p>{t('cash.lookup.linkMeaning')}</p>
         {invalid && <p role="alert">{t('cash.lookup.invalidLink')}</p>}

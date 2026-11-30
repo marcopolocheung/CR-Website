@@ -40,6 +40,13 @@ export function changeAmount(cashier: CashoutDraftCashier, index: number, value:
   amountInputs[index] = value
   return { ...next, amountInputs }
 }
+/** One bill or coin up or down, from either box. Null when it can't move: invalid, blank or zero going down, or at the limit. */
+export function stepCount(cashier: CashoutDraftCashier, index: number, by: 1 | -1, field: 'count' | 'amount'): CashoutDraftCashier | null {
+  const current = field === 'count' ? parseCountInput(countInput(cashier, index)) : parseDenominationAmount(amountInput(cashier, index), DENOMINATIONS[index])
+  if (current === null || current + by < 0 || parseCountInput(String(current + by)) === null) return null
+  return field === 'count' ? changeCount(cashier, index, String(current + by))
+    : changeAmount(cashier, index, ((current + by) * DENOMINATIONS[index] / 100).toFixed(2))
+}
 /** Keep device-only raw entry/status metadata out of the established server/workbook contract. */
 export function cashoutServerSheet(sheet: CashoutDraftSheet): CashoutSheet {
   const strip = (cashier: CashoutDraftCashier): Cashier => ({ name: cashier.name, counts: [...cashier.counts], toast: cashier.toast })

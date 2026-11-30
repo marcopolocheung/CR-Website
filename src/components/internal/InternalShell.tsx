@@ -35,7 +35,7 @@ export default function InternalShell({ children, themeClassName }: { children: 
   useEffect(() => {
     const update = () => {
       const next = window.location.hash.slice(1)
-      if (!next || next === 'cash-out' || reportTabs.includes(next)) setHash(next)
+      if (!next || ['cash-out', 'count', 'saved'].includes(next) || reportTabs.includes(next)) setHash(next)
       setLocalPath(window.location.pathname)
     }
     update(); window.addEventListener('hashchange', update); window.addEventListener('popstate', update)
@@ -43,10 +43,10 @@ export default function InternalShell({ children, themeClassName }: { children: 
   }, [pathname])
   const scheduling = /(?:^|\/)scheduler-demo(?:\/[^/]+)?$/.test(pathname)
   const station = scheduling && isRestaurantId(pathname.split('/').pop()) ? pathname.split('/').pop() : null
-  const section = scheduling ? 'schedule' : pathname.endsWith('/bookkeeping') ? (reportTabs.includes(hash) ? 'reports' : 'cash')
+  const section = scheduling ? 'schedule' : pathname.endsWith('/bookkeeping') ? 'cash'
     : pathname.endsWith('/cash-history') ? 'cash' : (pathname.endsWith('/reports') || pathname.endsWith('/import-history')) ? 'reports' : pathname.endsWith('/inventory') ? 'inventory' : pathname.endsWith('/forms') || pathname.endsWith('/files') ? 'forms'
     : pathname.endsWith('/qr-generator') ? 'qr' : pathname.endsWith('/ui-gallery') ? 'gallery' : 'dashboard'
-  const taskId = station ? `schedule-${station}` : pathname.endsWith('/import-history') ? 'import-history' : pathname.endsWith('/cash-history') ? 'cash-history' : section === 'reports' && pathname.endsWith('/bookkeeping') ? hash : section
+  const taskId = station ? `schedule-${station}` : pathname.endsWith('/import-history') ? 'import-history' : pathname.endsWith('/cash-history') ? 'cash-history' : pathname.endsWith('/bookkeeping') && reportTabs.includes(hash) ? hash : section
   const session = useManagerSession()
   // Start loading Toast sales for the sales code's stores as soon as it's entered, so Reports opens ready.
   const sales = useSyncExternalStore(salesSession.subscribe, salesSession.getSnapshot, salesSession.getSnapshot)

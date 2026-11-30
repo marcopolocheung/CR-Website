@@ -7,6 +7,7 @@ import subprocess
 import sys
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
+import cash_sheet_steps as steps
 from import_browser_helpers import set_source, hours_review, hours_stage, hours_report, hours_copies, sales_stage, sales_report
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:3017'
@@ -33,13 +34,11 @@ def confirm(page, accept):
     else:
         page.keyboard.press('Escape')
     expect(dialog).not_to_be_visible()
-def sales_context(page):
-    page.locator('#sc-location').select_option(index=1)
-    page.locator('#sc-date').fill('2026-10-20')
-def hours_context(page):
-    page.locator('#hc-location').select_option(index=2)
-    page.locator('#hc-start').fill('2026-10-01')
-    page.locator('#hc-end').fill('2026-10-31')
+def close_sheet(page, panel, accept):
+    panel.locator('[data-sales-stage] button, [data-hours-stage] button').first.click(); confirm(page, accept)
+def open_copies(page, panel):
+    detail = panel.locator('details').filter(has=page.locator('summary', has_text='Keep or recover this import').or_(page.locator('summary', has_text='Conservar o recuperar esta importación'))).last
+    if detail.get_attribute('open') is None: detail.locator(':scope > summary').click()
 
 def run():
     with sync_playwright() as p:
@@ -54,7 +53,7 @@ def run():
         page.on('pageerror',lambda error:errors.append(str(error)))
         page.on('dialog',lambda dialog:dialog.accept() if dialog.type == 'beforeunload' else dialog.dismiss())
         page.goto(BASE+'/internal/bookkeeping/');page.wait_for_load_state('networkidle')
-        page.locator('#tab-sales').tap();sales_context(page)
+        steps.start(page,'sales','Original','CR3','2026-10-20')
         page.locator('#sc-first').fill('Original preparer');expect(page.locator('#sc-day')).to_have_value('TUE')
         for slot in ('general','lunch','dinner'):
             set_source(page,'#sc-file-'+slot,upload(slot))
@@ -65,7 +64,7 @@ def run():
         first=download_hash(page,button)
         context.set_offline(True)
         assert download_hash(page,button)==first
-        sales.get_by_role('button',name='Save a copy on this device',exact=True).tap()
+        open_copies(page,sales);sales.get_by_role('button',name='Save a copy on this device',exact=True).tap()
         expect(sales.get_by_role('status').filter(has_text='saved on this device')).to_be_visible()
         original=drafts(page,'sales')[0]
         assert original['draft']['payload']['output']['sha256']==first
@@ -80,18 +79,19 @@ def run():
         sales_stage(page, 'report')
         assert download_hash(page,button)==first
         page.get_by_role('button',name='Español',exact=True).tap()
-        page.locator('#sc-next').tap();confirm(page,False)
+        close_sheet(page,sales,False)
         expect(page.locator('#sc-first')).to_have_value('Original preparer')
-        page.locator('#sc-next').tap();confirm(page,True)
-        expect(page.locator('#sc-first')).to_be_focused()
-        expect(page.locator('#sc-first')).to_have_value('')
+        close_sheet(page,sales,True)
+        expect(page.locator('[data-cash-library=sheets]')).to_be_visible()
+        steps.start(page,'sales','Siguiente','CR3','2026-10-20')
+        expect(page.locator('#sc-first')).to_have_value('Siguiente')
         assert page.locator('#sc-file-general').evaluate('(input)=>input.files.length')==0
         assert drafts(page,'sales')[0]['raw']==original['raw']
         # Reload and restore with no original uploads; copied output works offline.
         page.reload();page.wait_for_load_state('networkidle')
-        page.get_by_role('button',name='English',exact=True).tap()
-        page.locator('#tab-sales').tap();sales_context(page)
-        sales.locator('summary').filter(has_text='Saved copies and history').click()
+        page.keyboard.press('Escape');page.get_by_role('button',name='English',exact=True).tap()
+        steps.start(page,'sales','Someone else','CR3','2026-10-20')
+        open_copies(page,sales)
         sales.get_by_role('button',name='Resume as a copy',exact=True).first.tap();confirm(page,True)
         expect(page.locator('#sc-first')).to_have_value('Original preparer')
         assert page.locator('#sc-file-general').evaluate('(input)=>input.files.length')==0
@@ -120,8 +120,7 @@ def run():
         expect(page.locator('#sales-reviewed')).not_to_be_checked()
         expect(page.locator('#sales-figure-C8')).to_contain_text('1234.56')
         # Hours uses a separately keyed period, supports identical repeats and resume.
-        page.locator('#tab-hours').tap();hours_context(page)
-        page.locator('#hc-preparer').fill('Hours preparer')
+        steps.start(page,'hours','Hours preparer','CR2','2026-10-01','2026-10-31')
         set_source(page,'#hc-file',upload('hours','original-hours.csv'))
         expect(page.locator('#hc-file-feedback')).to_contain_text('File checks passed')
         hours=page.locator('#panel-hours');hbutton=page.locator('#hc-download')
@@ -131,7 +130,7 @@ def run():
         context.set_offline(True)
         page.locator('#hours-reviewed').check()
         assert download_hash(page,hbutton)==hour_hash
-        hours.get_by_role('button',name='Save a copy on this device',exact=True).tap()
+        open_copies(page,hours);hours.get_by_role('button',name='Save a copy on this device',exact=True).tap()
         expect(hours.get_by_role('status').filter(has_text='saved on this device')).to_be_visible()
         old_hours=drafts(page,'hours')[0]
         assert old_hours['draft']['context']['storeId']=='CR2'
@@ -142,7 +141,7 @@ def run():
         other.on('pageerror',lambda error:errors.append(str(error)))
         other.on('dialog',lambda dialog:dialog.accept() if dialog.type=='beforeunload' else dialog.dismiss())
         other.goto(BASE+'/internal/bookkeeping/');other.wait_for_load_state('networkidle')
-        other.locator('#tab-hours').click();hours_context(other)
+        steps.start(other,'hours','Other tab','CR2','2026-10-01','2026-10-31')
         hours_copies(other)
         other.locator('#panel-hours').get_by_role('button',name='Resume as a copy',exact=True).first.click();confirm(other,True)
         hours_stage(other,'files');other.locator('#hc-preparer').fill('Second editor')
@@ -157,10 +156,10 @@ def run():
         assert len(download_hash(other,other.locator('#hc-download')))==64
         other.close()
         page.get_by_role('button',name='Español',exact=True).tap()
-        page.locator('#hc-next').tap();confirm(page,True)
-        expect(page.locator('#hc-location')).to_be_focused()
-        expect(page.locator('#hc-start')).to_have_value('')
-        hours_context(page)
+        close_sheet(page,hours,True)
+        expect(page.locator('[data-cash-library=sheets]')).to_be_visible()
+        steps.start(page,'hours','Siguiente','CR2','2026-10-01','2026-10-31')
+        assert page.locator('#hc-file').evaluate('(input)=>input.files.length')==0
         hours_copies(page)
         hours.locator('li').filter(has=page.get_by_text('Preparado por: Hours preparer',exact=True)).get_by_role('button',name='Continuar en una copia',exact=True).tap();confirm(page,True)
         context.set_offline(True)

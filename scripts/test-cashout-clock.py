@@ -7,6 +7,7 @@ import json
 import sys
 from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
+import cash_sheet_steps as steps
 
 base = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:3061'
 assert urlsplit(base).hostname in ('127.0.0.1', 'localhost'), 'Local server required'
@@ -41,19 +42,12 @@ with sync_playwright() as p:
         page = context.new_page(); page.on('pageerror', lambda error: errors.append(str(error)))
         return context, page, puts
     def visible(page, selector): return page.locator(selector + ':visible')
-    def unlock(page):
+    def load(page):
         page.wait_for_load_state('networkidle')
         expect(page.locator('[data-shell-ready=true]')).to_be_visible()
-        visible(page, '#cashout-code').fill(TOKEN)
-        page.get_by_role('button', name='Unlock', exact=True).click()
-        expect(visible(page, '#cashout-code')).to_have_count(0)
-    def choose(page, preparer):
-        visible(page, '#cashout-store').select_option('CR2')
-        visible(page, '#cashout-date').fill(DAY)
-        visible(page, '#draft-preparer').fill(preparer)
     def start(page):
-        page.goto(base + '/internal/bookkeeping'); unlock(page); choose(page, 'First preparer')
-        page.get_by_role('button', name='Start new draft', exact=True).click()
+        page.goto(base + '/internal/bookkeeping'); load(page)
+        steps.start(page, 'cash-out', 'First preparer', 'CR2', DAY, token=TOKEN)
         visible(page, '#am-0-name').fill('Drawer one'); visible(page, '#am-0-10000').fill('3')
         expect(state(page)).to_have_attribute('data-save-state', 'device')
     def state(page): return visible(page, '#cashout-editor [data-save-state]').first
@@ -63,7 +57,7 @@ with sync_playwright() as p:
         return json.loads(raw[0])
     def lock(page):
         page.locator('[data-shell-lock]').click()
-        expect(visible(page, '#cashout-code')).to_have_count(1)
+        expect(page.locator('[data-shell-lock]')).to_be_disabled(); expect(page.locator('#cashout-editor')).to_have_count(0)
 
     # An edit made after the clock moves back is saved, and the stored times stay in order.
     context, page, puts = workspace(); start(page)
@@ -83,8 +77,8 @@ with sync_playwright() as p:
 
     # The newest count survives a reload and Resume as a copy.
     page.on('dialog', lambda dialog: dialog.accept())
-    page.reload(); unlock(page); choose(page, 'Second preparer')
-    page.get_by_role('button', name='Resume as a copy', exact=True).click()
+    page.reload(); load(page); steps.tab(page, 'saved'); steps.code(page, TOKEN)
+    steps.resume_count(page, 'First preparer', 'Second preparer')
     expect(visible(page, '#am-0-10000')).to_have_value('9')
     assert TOKEN not in page.evaluate('JSON.stringify({...localStorage,...sessionStorage})')
     context.close()
@@ -100,7 +94,7 @@ with sync_playwright() as p:
     context, page, puts = workspace(); start(page)
     page.evaluate('shift => { window.clockShift = shift }', -HOUR)
     visible(page, '#am-0-10000').fill('7')
-    visible(page, '#cashout-save').click()
+    steps.save_day(page)
     expect(state(page)).to_have_attribute('data-save-state', 'server')
     expect(visible(page, '#cashout-save')).to_be_enabled()
     visible(page, '#cashout-save').click()

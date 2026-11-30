@@ -104,7 +104,7 @@ with sync_playwright() as p:
     expect(page.locator('[data-shell-lock]')).to_be_enabled()
 
     # The draft stays open behind the tabs, and a card starts another form type after the usual checkpoint.
-    page.locator('[data-forms-return-draft]').click()
+    page.locator('[data-still-open]').click(); page.locator('[data-still-open-item=form]').click()
     expect(page.locator('[data-form-editor] #form-field-employee')).to_have_value('Ana López')
     tab(page, 'blank'); page.locator('[data-forms-blank-new=write-up]').click()
     confirm = page.get_by_role('dialog').get_by_role('button', name='Confirm', exact=True)

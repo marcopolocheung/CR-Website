@@ -1,5 +1,5 @@
 'use client'
-import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import { useManagerSession } from './ManagerSession'
 import { WorkspaceVisibility, useWorkspaceVisible } from './WorkspaceVisibility'
 import { useNavigationProtection, useWorkTransitions } from './NavigationProtection'
@@ -14,6 +14,8 @@ import FormsList from './FormsList'
 import FilesWorkspace from './FilesWorkspace'
 import FileBadge from './FileBadge'
 import PaperForm from './PaperForm'
+import { Modal, STORE_KEY, StillOpen } from './SheetKit'
+import kit from './sheet-kit.module.css'
 import { formIssues, type FormValue } from '@/lib/internal-tools/form-presentation'
 import { isWriteUpDraft } from '@/lib/internal-tools/writeup-draft'
 import { CASHOUT_STORES, type CashoutStore } from '@/lib/cashout-store'
@@ -33,7 +35,6 @@ type Library = 'blank'|'saved'|'files'
 type FormData = WriteUpForm|DigitalForm
 type Slot = {type:SavedFormType;id:string;initial:Draft<FormDraftPayload<FormData>>}
 type RecordSelection = {type:SavedFormType;id:string;doc:WriteUpDoc|DigitalFormDoc|null}
-const STORE_KEY = 'cr-forms-store'
 const LIBRARIES: Library[] = ['blank','saved','files']
 const emptyWriteUp = (date:string):WriteUpForm => ({date,employee:'',manager:'',violations:[],otherSpecify:'',actions:[],incident:'',incidentCont:'',expected:'',employeeComments:'',employeeSignature:'',employeeSignedDate:'',managerSignature:'',managerSignedDate:''})
 const asValue = (type:SavedFormType,form:FormData):FormValue => type==='write-up'?{type,form:form as WriteUpForm}:{type,form:form as DigitalForm}
@@ -119,18 +120,20 @@ export default function WriteUps() {
   useShellTask('forms-context',{context:!token?null:pane==='editor'&&activeDraft?`${activeDraft.context.storeId} · ${activeDraft.context.businessDate}`:pane==='record'&&selection?.doc?`${selection.type==='write-up'?'':(selection.doc.form as DigitalForm).store+' · '}${selection.doc.form.date}`:null})
   useNavigationProtection({dirty:false,deviceSaved:true,busy,leave:()=>{requests.current.record++;setPane('library');setStarting(null);setResume(null);setDeleting(null)}})
 
+  const openContext=activeDraft?`${activeDraft.context.storeId} · ${activeDraft.context.businessDate}`:''
+  const alreadyOpen=()=>activeDraft?{key:'formsWorkspace.already' as const,params:{type:t(`forms.type.${slot!.type}`),context:openContext}}:undefined
   function openDraft(type:SavedFormType, initial:Draft<FormDraftPayload<FormData>>) {
     setSlot({type,id:crypto.randomUUID(),initial});setActiveDraft(null);setPane('editor');setStarting(null);setResume(null);setStatus(null);focusHeading()
   }
   function resumeDraft(type:SavedFormType, initial:Draft<FormDraftPayload<FormData>>) {
     if(mutationBusy.current)return
     setResume(null)
-    void transitions.change(()=>openDraft(type,initial))
+    void transitions.change(()=>openDraft(type,initial),alreadyOpen())
   }
   function startNew(choice:SavedFormType|'choose') {
     if(mutationBusy.current)return
     // Ask about open work before anything is typed; the modal then keeps that work unchanged.
-    void transitions.change(()=>setStarting(choice))
+    void transitions.change(()=>setStarting(choice),alreadyOpen())
   }
   function closeEditor() {
     setSlot(null);onActiveChange(null);setFilter({...NO_FILTER,status:'draft'});show('saved')
@@ -220,9 +223,10 @@ export default function WriteUps() {
   const printable=pane==='record'?recordValue:pane==='editor'&&activeDraft?asValue(slot!.type,activeDraft.payload.form):null
   return <><InternalTheme><div className={styles.workspace}>
     <div className={styles.screen}>
-      <div className={styles.titleRow}><h1>{t('shell.forms')}</h1>{token&&<Button data-forms-new onClick={()=>startNew('choose')} disabled={busy} variant="primary">{t('formsWorkspace.new')}</Button>}</div>
+      <div className={styles.titleRow}><h1>{t('shell.forms')}</h1><div className={kit.titleActions}>
+        {visible&&token&&activeDraft&&pane!=='editor'&&<StillOpen items={[{id:'form',title:t(`forms.type.${slot!.type}`),context:openContext,onOpen:()=>{setPane('editor');focusHeading()}}]}/>}
+        {token&&<Button data-forms-new onClick={()=>startNew('choose')} disabled={busy} variant="primary">{t('formsWorkspace.new')}</Button>}</div></div>
       <nav aria-label={t('formsWorkspace.navigation')} className={styles.views}>{LIBRARIES.map(value=><a key={value} data-local-view="true" href={`#${value}`} aria-current={pane==='library'&&library===value?'page':undefined} onClick={event=>navigate(event,value)}>{t(`formsWorkspace.${value}`)}</a>)}</nav>
-      {token&&activeDraft&&pane!=='editor'&&<div className={styles.resumeBar}><p>{t('formsWorkspace.active',{type:t(`forms.type.${slot!.type}`),date:activeDraft.context.businessDate!,store:activeDraft.context.storeId})}</p><Button data-forms-return-draft onClick={()=>{setPane('editor');focusHeading()}}>{t('formsWorkspace.returnDraft')}</Button></div>}
       <h2 ref={heading} tabIndex={-1} data-forms-heading className={styles.heading}>{pane==='editor'&&slot?t(`forms.type.${slot.type}`):pane==='record'?t('formsWorkspace.record'):t(`formsWorkspace.${library}`)}</h2>
       {(library==='saved'||pane!=='library')&&!token&&visible&&<CodeGate onUnlock={session.unlock} title={t(pane==='editor'?'formsWorkspace.new':'formsWorkspace.saved')}/>}
       <div hidden={!token}>
@@ -301,11 +305,6 @@ function BlankForms({busy,onNew}:{busy:boolean;onNew:(type:SavedFormType)=>void}
       </a>
       {digital&&<Button icon="plus" data-forms-blank-new={digital} disabled={busy} aria-label={`${t('formsWorkspace.new')} · ${title}`} onClick={()=>onNew(digital)}>{t('formsWorkspace.new')}</Button>}
     </li>})}</ul></>
-}
-function Modal({title,children,onClose,footer=true}:{title:string;children:ReactNode;onClose:()=>void;footer?:boolean}) {
-  const {t}=useInternalLanguage(), dialog=useRef<HTMLDialogElement>(null)
-  useEffect(()=>{const trigger=document.activeElement as HTMLElement|null,element=dialog.current!;element.showModal();return()=>{element.close();if(trigger?.isConnected)trigger.focus()}},[])
-  return <dialog ref={dialog} className={styles.modal} aria-label={title} onCancel={event=>{event.preventDefault();onClose()}}><h2>{title}</h2>{children}{footer&&<div className={styles.modalFooter}><Button onClick={onClose}>{t('feedback.cancel')}</Button></div>}</dialog>
 }
 /** Everything a new form needs before its first field. `type` is null when the person still has to pick one. */
 function StartDialog({type:preset,unlocked,busy,onUnlock,onClose,onStart}:{type:SavedFormType|null;unlocked:boolean;busy:boolean;onUnlock:(token:string)=>void;onClose:()=>void;onStart:(type:SavedFormType,draft:Draft<FormDraftPayload<FormData>>)=>void}) {

@@ -3,6 +3,7 @@ import base64, hashlib, json, subprocess, sys, tempfile
 from pathlib import Path
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
+import cash_sheet_steps as steps
 from import_browser_helpers import set_source, sales_stage, sales_report
 BASE=sys.argv[1]; assert urlparse(BASE).hostname in ('127.0.0.1','localhost')
 ROOT=Path(__file__).resolve().parent.parent
@@ -29,13 +30,15 @@ with sync_playwright() as p:
   else:external.append(route.request.url);route.abort()
  context.route('**/*',guard); context.route('http://127.0.0.1:8787/**',api)
  page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)));page.on('dialog',lambda d:d.accept() if d.type=='beforeunload' else d.dismiss())
- page.goto(BASE+'/internal/bookkeeping/#sales');page.wait_for_load_state('networkidle');page.locator('#tab-sales').click()
- # Unknown context never gets authority from filenames; explicit selections survive consistent metadata.
+ page.goto(BASE+'/internal/bookkeeping/#sales');page.wait_for_load_state('networkidle');steps.fill_start(page,'Synthetic preparer','CR3','2026-10-20')
+ page.locator('#sc-last').fill('');page.locator('#sc-first').fill('Synthetic preparer')
+ # Filenames never set or change the date and store; explicit selections survive consistent metadata.
+ page.locator('#sc-date').fill('');chosen=page.locator('#sc-location').input_value();assert 'CHINA ROSE #3' in chosen
  for slot in ('general','lunch','dinner'):set_source(page,'#sc-file-'+slot,source('review-'+slot,'CR2-2020-01-01.xlsx'))
- expect(page.locator('#sc-date')).to_have_value('');expect(page.locator('#sc-location')).to_have_value('')
- page.locator('#sc-prepare').click();expect(page.locator('#sc-location')).to_be_focused()
- page.locator('#sc-date').fill('2026-10-20');page.locator('#sc-location').select_option(index=1);page.locator('#sc-first').fill('Synthetic preparer')
- page.locator('#sc-prepare').click();expect(page.locator('[data-sales-stage]')).to_be_focused()
+ expect(page.locator('#sc-date')).to_have_value('');expect(page.locator('#sc-location')).to_have_value(chosen)
+ page.locator('#sc-prepare').click();expect(page.locator('#sc-date')).to_be_focused()
+ page.locator('#sc-date').fill('2026-10-20')
+ page.locator('#sc-prepare').click();expect(page.locator('#panel-sales [data-sheet-step]')).to_be_focused()
  expect(page.locator('[data-sales-check=lunch-sales]')).to_contain_text('Difference — review required')
  expect(page.locator('[data-sales-check=payments]')).to_contain_text('$65.44')
  expect(page.locator('[data-sales-check=cash-deposits]')).to_contain_text('Missing total/detail')
@@ -43,8 +46,9 @@ with sync_playwright() as p:
  page.locator('#sales-context-reason').fill('Source metadata is unknown. Manager checked CR3 business date.')
  page.locator('#sales-reviewed').check()
  # Actual cash edits recompute immediately; zero differs from blank, invalid raw amount blocks acceptance.
- page.locator('#sc-amDeposit').fill('12oops');expect(page.locator('#sc-accept')).to_be_disabled()
- page.locator('#sc-amDeposit').fill('0');page.locator('#sc-pmDeposit').fill('$234.56')
+ sales_stage(page,'files');page.locator('#sc-amDeposit').fill('12oops');page.locator('#sc-prepare').click()
+ expect(page.locator('#sc-amDeposit')).to_be_focused();expect(page.locator('[data-sales-stage]')).to_have_attribute('data-sales-stage','files');expect(page.locator('#sc-accept')).to_be_disabled()
+ page.locator('#sc-amDeposit').fill('0');page.locator('#sc-pmDeposit').fill('$234.56');sales_stage(page,'review')
  expect(page.locator('[data-sales-check=cash-deposits]')).to_contain_text('Difference: $0.00')
  expect(page.locator('#sales-reviewed')).not_to_be_checked()
  page.locator('#sales-source-details summary').click()
@@ -62,7 +66,7 @@ with sync_playwright() as p:
  page.route('**/internal/daily-sales-template.xlsx',lambda r:r.fulfill(status=503))
  page.locator('#sc-accept').click();expect(page.locator('#sc-status')).to_contain_text('could not be generated')
  page.unroute('**/internal/daily-sales-template.xlsx');sales_report(page)
- expect(page.locator('#sc-status')).to_contain_text('Report generated')
+ expect(page.locator('#sc-status')).to_contain_text('Download the workbook')
  with page.expect_download() as downloaded:page.locator('#sc-download').click()
  path=downloaded.value.path(); first=hashlib.sha256(Path(path).read_bytes()).hexdigest()
  cells=json.loads(subprocess.check_output(['node','-e',"const x=require('xlsx'),w=x.readFile(process.argv[1]),s=w.Sheets.DATAINPUT;console.log(JSON.stringify(Object.fromEntries(['B1','B2','B3','C4','C5','C6','C7','C8','C9','C13','C18','C23'].map(k=>[k,s[k]?.v??null]))))",path],cwd=ROOT))
@@ -72,15 +76,14 @@ with sync_playwright() as p:
  assert hashlib.sha256(Path(again.value.path()).read_bytes()).hexdigest()==first
  context.set_offline(False)
  # Restore/device copies covered by retention suite. Late and failed fills preserve newer cash edits.
- page.locator('#tab-cash-out').click();page.locator('#cashout-code').fill('synthetic-stages');page.get_by_role('button',name='Unlock',exact=True).click();expect(page.locator('#cashout-store')).to_be_visible()
- page.locator('#tab-sales').click();sales_stage(page,'review')
+ steps.tab(page,'saved');steps.code(page,'synthetic-stages');steps.reopen(page,'sales');sales_stage(page,'files')
  page.get_by_role('button',name='Fill from cash-out',exact=True).click();page.wait_for_timeout(100);assert held
  page.locator('#sc-amDeposit').fill('10');held.pop().fulfill(status=200,json=cash,headers=cors)
  expect(page.locator('#sc-amDeposit')).to_have_value('10');expect(page.locator('#sales-reviewed')).not_to_be_checked()
  mode['cash']='fail';page.get_by_role('button',name='Fill from cash-out',exact=True).click();expect(page.locator('#sc-status')).to_contain_text('not set up')
  expect(page.locator('#sc-amDeposit')).to_have_value('10')
  mode['cash']='ok';page.get_by_role('button',name='Fill from cash-out',exact=True).click();expect(page.locator('#sc-amDeposit')).to_have_value('0.00');expect(page.locator('#sc-amOverShort')).to_have_value('')
- expect(page.locator('[data-sales-check=cash-deposits]')).to_contain_text('Difference: $0.00')
+ sales_stage(page,'review');expect(page.locator('[data-sales-check=cash-deposits]')).to_contain_text('Difference: $0.00')
  # Metadata prefill only on blank fields; no overwrite of explicit date/store.
  sales_stage(page,'files')
  for slot in ('general','lunch','dinner'):set_source(page,'#sc-file-'+slot,source('context-'+slot,slot+'.xlsx'))

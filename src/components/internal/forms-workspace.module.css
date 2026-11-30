@@ -10,8 +10,7 @@
 .views a { display: flex; align-items: center; justify-content: center; min-height: 48px; padding: 12px; font-weight: 600; text-align: center; }
 .views a[aria-current] { background: var(--cr-accent-wash); color: var(--cr-accent-ink); box-shadow: inset 0 -3px var(--cr-accent-ink); }
 .heading { font-size: 2.25rem; line-height: 1.2; margin-bottom: 20px; scroll-margin-top: 120px; }
-.resumeBar,.notice { margin-block: 16px; padding: 16px; background: var(--cr-accent-wash); border-inline-start: 3px solid var(--cr-accent-ink); }
-.resumeBar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.notice { margin-block: 16px; padding: 16px; background: var(--cr-accent-wash); border-inline-start: 3px solid var(--cr-accent-ink); }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-block: 20px; }
 .actions h3 { font-size: 1.75rem; margin-right: auto; }
 .status { margin-block: 16px; padding: 12px; border-inline-start: 3px solid var(--cr-accent-ink); }

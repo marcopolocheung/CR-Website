@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
+import cash_sheet_steps as steps
 from pypdf import PdfReader
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -42,15 +43,12 @@ def shot(page, name):
     page.screenshot(path=str(path), full_page=True)
     images.append({'file': path.name, 'viewport': page.viewport_size, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
 def unlock(page):
-    expect(visible(page, '#cashout-code')).to_have_count(1)
-    visible(page, '#cashout-code').fill(TOKEN)
-    page.get_by_role('button', name='Unlock', exact=True).click()
-    expect(visible(page, '#cashout-code')).to_have_count(0)
+    # Cash opens on its cards; its code box is in Drafts & saved.
+    if nav(page, 'cash').get_attribute('aria-current') == 'page' and not visible(page, 'input[type=password]').count(): steps.tab(page, 'saved')
+    expect(visible(page, 'input[type=password]')).to_have_count(1)
+    steps.code(page, TOKEN)
 def start_cash(page, store='CR2', preparer='Session cash fixture'):
-    visible(page, '#cashout-store').select_option(store)
-    visible(page, '#cashout-date').fill(DATE)
-    visible(page, '#draft-preparer').fill(preparer)
-    page.get_by_role('button', name='Start new draft', exact=True).click()
+    steps.start(page, 'cash-out', preparer, store, DATE)
     visible(page, '#am-0-name').fill('Session synthetic cashier')
     visible(page, '#am-0-10000').fill('3')
 def start_form(page):
@@ -136,15 +134,20 @@ with sync_playwright() as p:
         else: nav(page, destination).click()
         selected(page, destination)
         if destination == 'reports':
-            page.locator('[data-internal-workspace=reports] a[href$="#sales"]').click()
+            # A report link opens that sheet, or its start box the first time.
+            page.locator('[data-internal-workspace=reports] a[href$="#hours"]').click(); selected(page, 'cash')
+            expect(visible(page, '#sheet-name').or_(visible(page, '#hc-start')).first).to_be_visible()
+            if page.locator('#sheet-name').count(): steps.fill_start(page, 'Session hours fixture', 'CR2', '2026-11-01', '2026-11-30')
         expect(page.locator('[data-shell-ready=true]')).to_be_visible()
         assert not page.get_by_role('dialog').is_visible(), 'Retained internal navigation must not ask to abandon work'
+
+    def to_count(page):
+        go(page, 'cash'); steps.reopen(page, 'cash-out')
 
     # One unlock and one document retain exact cash fields, form values and browser File objects.
     ctx, page, mode = workspace()
     visit(page, '/internal/bookkeeping')
     unlock(page); start_cash(page)
-    page.locator('[data-cash-context]').evaluate('(e) => e.open = true')
     page.get_by_role('button', name='Choose another draft', exact=True).click()
     expect(page.get_by_role('dialog')).to_be_visible()
     page.keyboard.press('Escape')
@@ -160,18 +163,14 @@ with sync_playwright() as p:
     go(page, 'inventory')
     expect(visible(page, '#cashout-code')).to_have_count(0)
     expect(context_line(page)).to_contain_text('CR3')
-    go(page, 'cash')
+    to_count(page)
     expect(visible(page, '#am-0-name')).to_have_value('Session synthetic cashier')
     expect(visible(page, '#am-0-10000')).to_have_value('3')
     expect(context_line(page)).to_contain_text('CR2'); expect(context_line(page)).to_contain_text(DATE)
     go(page, 'reports')
-    page.locator('#tab-hours').click()
-    visible(page, '#hc-location').select_option(index=2)
-    visible(page, '#hc-start').fill('2026-11-01'); visible(page, '#hc-end').fill('2026-11-30')
     visible(page, '#hc-file').set_input_files({'name': 'step04-hours.csv', 'mimeType': 'text/csv', 'buffer': HOURS})
     page.evaluate('window.step04OriginalFile = document.querySelector("#hc-file").files[0]')
     go(page, 'dashboard'); go(page, 'reports')
-    page.locator('#tab-hours').click()
     assert page.evaluate('window.step04OriginalFile === document.querySelector("#hc-file").files[0]')
     go(page, 'forms')
     expect(page.locator('[data-form-editor] #form-field-incident')).to_have_value('Narrative retained across tools and denied storage')
@@ -180,18 +179,28 @@ with sync_playwright() as p:
     record('shared access and retained work', 'One verified unlock crosses all internal tools using pointer and keyboard; exact CR2 cash/CR3 form contexts and values plus original import File survive without document reload or departure prompt')
     shot(page, 'forms-retained-desktop')
     # Native same-layout history preserves the retained editors and active shell identity.
-    page.go_back(); selected(page, 'reports')
+    page.go_back(); selected(page, 'cash'); expect(visible(page, '#hc-start')).to_have_count(1)
     page.go_forward(); selected(page, 'forms')
     expect(page.locator('[data-form-editor] #form-field-incident')).to_have_value('Narrative retained across tools and denied storage')
     record('history', 'Back/Forward changes visible workspace while retaining entered narrative and task context')
+    # Without a name the hours sheet can't be kept as a device copy, so locking is refused.
+    go(page, 'reports'); visible(page, '#hc-preparer').fill(''); go(page, 'forms')
     page.locator('[data-shell-lock]').click(); accept_dialog_if_any(page)
     expect(page.locator('[data-form-editor] #form-field-incident')).to_have_value('Narrative retained across tools and denied storage')
     expect(visible(page, '#cashout-code')).to_have_count(0)
     expect(page.locator('[data-shell-lock]')).to_be_enabled()
     expect(page.get_by_role('alert').filter(has_text=re.compile('copy|save|storage|work', re.I)).first).to_be_visible()
-    go(page, 'reports'); page.locator('#tab-hours').click()
+    go(page, 'reports')
     assert page.evaluate('window.step04OriginalFile === document.querySelector("#hc-file").files[0]')
     record('incomplete import handoff', 'Shared manual lock refuses memory-only incomplete import work without claiming a durable copy; exact File and entered dates remain available for completing or exporting work')
+    # With the name back, locking keeps the rows, store and dates as a device copy first.
+    visible(page, '#hc-preparer').fill('Session hours fixture')
+    page.locator('[data-shell-lock]').click(); accept_dialog_if_any(page)
+    expect(page.locator('[data-shell-lock]')).to_be_disabled()
+    kept = page.evaluate("Object.entries(localStorage).filter(([k]) => k.startsWith('cr-internal-draft:') && k.includes('hours-import')).map(([, v]) => JSON.parse(v))")
+    assert kept and kept[-1]['context']['storeId'] == 'CR2' and kept[-1]['context']['period'] == {'start': '2026-11-01', 'end': '2026-11-30'}, kept
+    assert len(kept[-1]['payload']['rows']) == 1 and kept[-1]['payload']['sourceName'] == 'step04-hours.csv'
+    record('complete import handoff', 'A named hours sheet is kept as a device copy with its rows, store and dates before access is locked')
     assert_no_credentials(page)
     ctx.close()
 
@@ -205,22 +214,19 @@ with sync_playwright() as p:
     expect(page.locator('[data-form-editor] #form-field-incident')).to_have_value('Quota retained form narrative')
     expect(visible(page, '#cashout-code')).to_have_count(0)
     expect(page.locator('[data-shell-lock]')).to_be_enabled()
-    go(page, 'cash')
+    to_count(page)
     expect(visible(page, '#am-0-10000')).to_have_value('3')
     record('manual lock refuses failed storage', 'Denied device writes in a visited form block shared manual lock and retain both form/cash values and manager access; internal navigation remains available')
     restore_storage(page)
     page.locator('[data-shell-lock]').click(); accept_dialog_if_any(page)
-    expect(visible(page, '#cashout-code')).to_have_count(1)
     expect(page.locator('[data-shell-lock]')).to_be_disabled()
+    expect(page.locator('#cashout-editor')).to_have_count(0); expect(page.locator('[data-cash-row]')).to_have_count(0)
     unlock(page)
-    expect(visible(page, '#draft-preparer')).to_be_visible()
-    visible(page, '#draft-preparer').fill('Resume after lock')
-    source = page.locator('li').filter(has=page.get_by_text('Preparer: Session cash fixture', exact=True)).first
-    source.get_by_role('button', name='Resume as a copy', exact=True).click()
+    steps.resume_count(page, 'Session cash fixture', 'Resume after lock')
     expect(visible(page, '#am-0-10000')).to_have_value('3')
     go(page, 'forms')
     expect(page.get_by_role('button', name='New form', exact=True)).to_be_visible()
-    page.locator('nav a[href="#saved"]').click()
+    visible(page, 'nav a[href="#saved"]').click()
     page.locator('[data-form-status=draft]').filter(has_text='Preparer: Session form fixture').first.get_by_role('button', name='Resume as a copy', exact=True).click()
     visible(page, '#forms-resume-preparer').fill('Resume form after lock')
     page.get_by_role('dialog').get_by_role('button', name='Resume as a copy', exact=True).click()
@@ -236,23 +242,23 @@ with sync_playwright() as p:
     deny_storage(page)
     visible(page, '#am-0-name').fill('Expiry retained without storage')
     mode['cash_write'] = 'auth'
-    visible(page, '#cashout-save').click()
+    steps.save_day(page)
     expect(visible(page, '#cashout-code')).to_have_count(1)
     expect(visible(page, '#am-0-name')).to_have_count(0)
     go(page, 'inventory')
     expect(visible(page, '#cashout-code')).to_have_count(1)
     mode['cash_write'] = 'success'; unlock(page)
-    go(page, 'cash')
+    to_count(page); steps.edit(page)
     expect(visible(page, '#am-0-name')).to_have_value('Expiry retained without storage')
     expect(visible(page, '#am-0-10000')).to_have_value('3')
-    expect(visible(page, '#cashout-save')).to_be_enabled()
+    expect(visible(page, '#cashout-review')).to_be_enabled()
     assert mode['put_count'] == 0, 'Rejected preflight and unlock must not send a write'
     restore_storage(page)
-    visible(page, '#cashout-save').click()
+    steps.save_day(page)
     expect(visible(page, '[data-save-state]')).to_have_attribute('data-save-state', 'server')
     record('authorization expiry and explicit retry', 'A 401 clears shared access immediately despite denied storage, hides protected work in every tool, retains the original draft, and requires an explicit retry after unlock')
     # Print only the active retained workspace, with no hidden form/inventory content.
-    go(page, 'forms'); start_form(page); go(page, 'cash')
+    go(page, 'forms'); start_form(page); to_count(page)
     page.emulate_media(media='print')
     expect(page.locator('header[data-shell-chrome]')).not_to_be_visible()
     pdf = args.artifacts / 'active-cash-print.pdf'
@@ -263,7 +269,7 @@ with sync_playwright() as p:
     page.emulate_media(media='screen')
     record('active-only print', 'Printed cash includes cashier and $300 while retained inactive Forms/Inventory and shell controls stay out of output')
     # Language switching preserves work and shell on narrow enlarged layouts.
-    page.get_by_role('button', name='Español', exact=True).click()
+    steps.edit(page); page.get_by_role('button', name='Español', exact=True).click()
     expect(visible(page, '#am-0-name')).to_have_value('Expiry retained without storage')
     page.set_viewport_size({'width': 320, 'height': 1000})
     page.add_style_tag(content='html { font-size: 200% !important }')
@@ -278,7 +284,8 @@ with sync_playwright() as p:
     assert_no_credentials(page)
     # Reload starts a fresh memory session even when a preparer and draft remain on device.
     page.once('dialog', lambda dialog: dialog.accept())
-    page.reload(); expect(visible(page, '#cashout-code')).to_have_count(1)
+    page.reload(); page.wait_for_load_state('networkidle'); expect(page.locator('#cashout-editor')).to_have_count(0)
+    steps.tab(page, 'saved'); expect(visible(page, 'input[type=password]')).to_have_count(1); expect(page.locator('[data-cash-row]')).to_have_count(0)
     record('fresh-session boundary', 'Reload requires authentication again; labelled device drafts and remembered preparer never confer access')
     ctx.close()
 
@@ -332,19 +339,15 @@ with sync_playwright() as p:
     # Import APIs use a different error class and may return 403 rather than 401.
     ctx, page, mode = workspace()
     visit(page, '/internal/bookkeeping'); unlock(page)
-    go(page, 'reports')
-    visible(page, '#sc-location').select_option(index=2)
-    visible(page, '#sc-date').fill(DATE)
+    steps.start(page, 'sales', 'Session sales fixture', 'CR2', DATE)
     mode['import_auth'] = True
-    page.locator('summary:visible').filter(has_text='Saved copies and history').click()
-    visible(page, '[data-history="load"]').click()
+    steps.find_report(page, 'sales', 'CR2', DATE)
     expect(page.locator('[data-shell-lock]')).to_be_disabled()
-    go(page, 'cash')
-    expect(visible(page, '#cashout-code')).to_have_count(1)
+    expect(visible(page, 'input[type=password]')).to_have_count(1)
     mode['import_auth'] = False; unlock(page)
-    go(page, 'reports')
-    expect(visible(page, '#sc-date')).to_have_value(DATE)
-    expect(visible(page, '[data-history="load"]')).to_be_enabled()
+    steps.show(page, '[data-report-finder]'); expect(visible(page, '[data-report-find]')).to_be_enabled()
+    expect(page.locator('[data-cash-row=sales]')).to_have_count(0)
+    steps.reopen(page, 'sales'); expect(visible(page, '#sc-date')).to_have_value(DATE)
     record('import forbidden expiry', 'A 403 import-history response clears shared access through the import error adapter while retaining selected store/date; a new verified unlock restores access without an automatic write')
     ctx.close()
 
@@ -352,7 +355,7 @@ with sync_playwright() as p:
     ctx, page, mode = workspace()
     visit(page, '/internal/bookkeeping'); unlock(page); start_cash(page)
     mode['cash_write'] = 'hold'
-    visible(page, '#cashout-save').click()
+    steps.save_day(page)
     page.wait_for_timeout(100)
     assert len(mode['held']) == 1
     mode['inventory_auth'] = True
@@ -360,11 +363,12 @@ with sync_playwright() as p:
     expect(visible(page, '#cashout-code')).to_have_count(1)
     mode['inventory_auth'] = False
     unlock(page)
-    go(page, 'cash')
+    to_count(page)
     held, cors = mode['held'].pop()
     held.fulfill(status=200, json={'ok': True}, headers=cors)
     page.wait_for_timeout(200)
-    expect(visible(page, '#am-0-name')).to_have_value('Session synthetic cashier')
+    assert visible(page, '[data-save-state]').get_attribute('data-save-state') != 'server'
+    steps.edit(page); expect(visible(page, '#am-0-name')).to_have_value('Session synthetic cashier')
     assert visible(page, '[data-save-state]').get_attribute('data-save-state') != 'server'
     expect(page.locator('[data-shell-lock]')).to_be_enabled()
     assert mode['put_count'] == 1

@@ -1,16 +1,14 @@
 'use client'
 
-import { useEffect, useRef } from 'react'
+import kit from './sheet-kit.module.css'
 import { useInternalLanguage } from './InternalLanguage'
 import { needsContextReview } from '@/lib/converter/sales-context'
 import { importStore } from '@/lib/converter/import-snapshot'
 import styles from './sales-stages.module.css'
 import type { SalesReview as Review } from '@/lib/converter/sales-review'
 
-export default function SalesReview({ review, acknowledged, onAcknowledge, onReason, onEditContext }: { onEditContext: () => void; onReason: (reason: string) => void; review: Review; acknowledged: boolean; onAcknowledge: (value: boolean) => void }) {
+export default function SalesReview({ review, acknowledged, onAcknowledge, onReason, onEditContext, onEditCash }: { onEditCash: () => void; onEditContext: () => void; onReason: (reason: string) => void; review: Review; acknowledged: boolean; onAcknowledge: (value: boolean) => void }) {
   const { t, locale } = useInternalLanguage()
-  const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { heading.current?.focus() }, [review.sources])
   const money = (value: number | null) => value === null ? t('salesReview.missingValue') : new Intl.NumberFormat(locale === 'es' ? 'es-US' : 'en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 20 }).format(value)
   function showFigures(cell = 'C8') { const details = document.getElementById('sales-source-details') as HTMLDetailsElement | null; if (details) details.open = true; document.getElementById(`sales-figure-${cell}`)?.focus() }
   function showCheck(id: string) { const details = document.getElementById(`sales-check-details-${id}`) as HTMLDetailsElement | null; if (details) { details.open = true; details.querySelector('summary')?.focus() } }
@@ -19,8 +17,12 @@ export default function SalesReview({ review, acknowledged, onAcknowledge, onRea
     if (id === 'payments') return `${review.sources.find(source => source.slot === 'general')?.filename} · Payments summary · Total`
     return review.figures.filter(figure => id === 'cash-deposits' ? ['C9','C4','C5'].includes(figure.cell) : ['C8','C9','C10','C11','C12','C13','C18','C19','C21','C22'].includes(figure.cell)).map(figure => `${figure.cell}: ${figure.slot === 'form' ? t('salesReview.entered') : figure.filename + ' · ' + figure.sheet + ' · ' + figure.column}`).join(' / ')
   }
-  return <section className="mt-6 border-t border-gray-200 pt-5" aria-labelledby="sales-review-title">
-    <h3 ref={heading} id="sales-review-title" tabIndex={-1} className="text-lg font-semibold text-gray-900 focus-visible:outline-2 focus-visible:outline-red-700">{t('salesReview.title')}</h3>
+  // Anything that isn't an exact match, or needs a reason, opens the checks. Nothing that needs attention is hidden.
+  const attention = review.checks.some(check => check.state !== 'match' && check.state !== 'review') || !!review.unmapped.length || !!review.unmappedCategories.length
+    || needsContextReview(review.context, review.form.date, importStore(review.form.location))
+  return <section className="mt-6" aria-labelledby="sales-review-title">
+    <details className={kit.checks} data-sales-checks open={attention}><summary>{t(attention ? 'sheets.checks' : 'salesReview.checks')}</summary>
+    <h3 id="sales-review-title" className="text-lg font-semibold text-gray-900">{t('salesReview.title')}</h3>
     <p className="mt-1 text-sm text-gray-700">{t('salesReview.scope')}</p>
     <dl className="mt-3 text-sm">
       <div><dt className="inline font-semibold">{t('imports.location')}: </dt><dd className="inline break-words">{review.form.location || t('salesReview.missingValue')}</dd></div>
@@ -45,7 +47,7 @@ export default function SalesReview({ review, acknowledged, onAcknowledge, onRea
     <ul className="mt-3 space-y-3">{review.checks.map(check => <li key={check.id} data-sales-check={check.id} className={`border-l-4 pl-3 text-sm ${check.state === 'match' ? 'border-green-600' : 'border-amber-500'}`}>
       <p className="font-semibold">{t(check.label)} · {t(`salesReview.${check.state}`)}</p>
       <p>{t('salesReview.comparison', { left: money(check.left), right: money(check.right), difference: money(check.difference) })}</p>
-      <button type="button" className="min-h-11 underline" onClick={() => { if (check.id === 'cash-deposits') document.getElementById('sc-amDeposit')?.focus(); else showCheck(check.id) }}>{t(check.id === 'cash-deposits' ? 'salesStages.cashLink' : 'salesStages.issueLink')}</button>
+      <button type="button" className="min-h-11 underline" onClick={() => { if (check.id === 'cash-deposits') onEditCash(); else showCheck(check.id) }}>{t(check.id === 'cash-deposits' ? 'salesStages.cashLink' : 'salesStages.issueLink')}</button>
       <details id={`sales-check-details-${check.id}`}><summary>{t('salesStages.details')}</summary><p>{checkLocation(check.id)}</p><p>{t('salesReview.raw')}: {check.left === null ? t('salesReview.missingValue') : String(check.left)}</p><p>{t('salesStages.aggregateNote')}</p></details>
     </li>)}</ul>
     {!!review.unmapped.length && <div role="alert" className="mt-4 rounded-lg border border-amber-400 bg-amber-50 p-3 text-sm text-amber-950">
@@ -77,6 +79,7 @@ export default function SalesReview({ review, acknowledged, onAcknowledge, onRea
       </table>
     </div>
 </details>
+    </details>
     <label className="mt-5 flex min-h-11 cursor-pointer items-start gap-3 text-sm font-medium text-gray-900">
       <input id="sales-reviewed" type="checkbox" checked={acknowledged} onChange={event => onAcknowledge(event.target.checked)} className="mt-1 size-5 shrink-0 accent-red-700 focus-visible:outline-2 focus-visible:outline-red-700" />
       <span>{t('salesReview.acknowledge')}</span>

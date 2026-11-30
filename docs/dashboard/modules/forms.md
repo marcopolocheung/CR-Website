@@ -11,7 +11,8 @@ After replacing a blank form, rerun `scripts/build-form-previews.py`.
 
 1. **New form** opens one dialog: date (today), your name and store, plus the form type
    from the header button. The store is chosen once, then remembered on that device.
-   The form opens next. Resume existing drafts from **Drafts & saved**;
+   The form opens next. **Still open** returns to an open form, and starting another
+   names it if it has unsaved changes. Resume existing drafts from **Drafts & saved**;
    **Choose another draft** goes there with the Draft filter on.
 2. Complete the form. It copies the original's layout and wording (obvious typos
    corrected), and review, saved forms and printing use the same layout. Long

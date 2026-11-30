@@ -21,6 +21,12 @@ import ImportHistory from './ImportHistory'
 import ImportRecovery from './ImportRecovery'
 import { InternalTheme } from './ui/Theme'
 import { Paper, Button } from './ui/controls'
+import { PaperSheet, SheetHeading, SheetLine, SheetRow, signClass } from './SheetKit'
+import type { SheetStart } from './CashStart'
+import type { ImportHistoryRecord } from '@/lib/converter/import-api'
+import kit from './sheet-kit.module.css'
+import SalesPage from './SalesPage'
+import { StoreMark } from './SheetKit'
 import styles from './sales-stages.module.css'
 import type { DraftContext } from '@/lib/internal-tools/drafts'
 import type { fetchCashoutSnapshot } from '@/lib/cashout-store'
@@ -35,9 +41,7 @@ const EMPTY_FORM = {
   amDeposit: '', pmDeposit: '', amOverShort: '', pmOverShort: '',
 }
 
-const inputClass =
-  'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-500'
-const labelClass = 'block text-sm font-medium text-gray-700 mb-1'
+const CASH_FIELDS = ['amDeposit', 'pmDeposit', 'amOverShort', 'pmOverShort'] as const
 const dollars = (cents: number | null) => (cents === null ? '' : (cents / 100).toFixed(2))
 
 /**
@@ -46,14 +50,13 @@ const dollars = (cents: number | null) => (cents === null ? '' : (cents / 100).t
  * over/short fields from a saved cash-out day when the manager is unlocked.
  */
 export default function SalesConverter({
-  loadCashout, token = '',
-}: { token?: string;
+  loadCashout, token = '', start, onOpen, onClose, onSaved,
+}: { token?: string; start: SheetStart | null; onOpen: (context: string | null) => void; onClose: (show: 'sheets' | 'saved') => void; onSaved: (record: ImportHistoryRecord) => void
   loadCashout: ((location: string, date: string) => ReturnType<typeof fetchCashoutSnapshot>) | null
 }) {
   const { t: tr } = useInternalLanguage()
   const [stage, setStage] = useState<'files' | 'review' | 'report'>('files')
-  const stageHeading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { stageHeading.current?.focus() }, [stage])
+  const [open, setOpen] = useState(false), [savedOutput, setSavedOutput] = useState<WorkbookOutput | null>(null)
   const parsed = useRef<Partial<Record<FileKey, NonNullable<Awaited<ReturnType<typeof readSalesFile>>['value']>>>>({})
   const [cashoutLink, setCashoutLink] = useState<CashoutLink | null>(null)
   const [form, setForm] = useState(EMPTY_FORM)
@@ -71,6 +74,9 @@ export default function SalesConverter({
   const confirmation = useConfirmation()
   const editVersion = useRef(0)
   const cashoutRequest = useRef(0)
+  // Amounts still exactly as a cash count filled them, and whether to fill them again for a new day.
+  const filled = useRef<Partial<typeof EMPTY_FORM>>({})
+  const [refill, setRefill] = useState(false)
   const [status, setStatus] = useState<Message | null>(null)
   const [issues, setIssues] = useState<FieldIssue[]>([])
   useNavigationProtection({ scope: 'sales-import', busy, checkpoint: () => {
@@ -79,27 +85,41 @@ export default function SalesConverter({
     try { return checkpointImport(localStorage, snapshot, `${form.firstName} ${form.lastName}`.trim()) } catch { return false }
   }, dirty: Object.values(form).some(Boolean) || Object.values(files).some(Boolean), deviceSaved })
 
+  const opened = [importStore(form.location), form.date].filter(Boolean).join(' · ')
+  useEffect(() => { onOpen(open ? opened : null) }, [open, opened, onOpen])
   useShellTask('sales', { context: [importStore(form.location), form.date].filter(Boolean).join(' · ') })
 
   function invalidateReview() { editVersion.current++; setReview(null); setOutput(null); setDeviceSaved(false); setAcknowledged(false); setStatus(null) }
+  function withoutOtherDay(next: typeof EMPTY_FORM) {
+    const stale = CASH_FIELDS.filter(name => next[name] && filled.current[name] === next[name])
+    if (!stale.length) return next
+    // An amount changed by hand stays, so nothing is filled over it.
+    setRefill(CASH_FIELDS.every(name => filled.current[name] !== undefined && next[name] === filled.current[name]))
+    filled.current = {}
+    return { ...next, ...Object.fromEntries(stale.map(name => [name, ''])) }
+  }
   const handleInput = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
     const name = e.target.name
-    if (['amDeposit', 'pmDeposit', 'amOverShort', 'pmOverShort'].includes(name)) {
+    if (CASH_FIELDS.some(field => field === name)) {
+      setRefill(false)
       const next = { ...form, [name]: e.target.value }
       editVersion.current++; setOutput(null); setDeviceSaved(false); setAcknowledged(false); setStatus(null); setCashoutLink(null)
       setForm(next); setReview(current => current ? { ...updateSalesCash(current, next), context: current.context ? { ...current.context, cashout: null } : undefined } : null)
       return
     }
+    const typed = { ...form, [name]: e.target.value, ...(name === 'date' ? { day: weekday(e.target.value) } : {}) }
+    const next = ['date', 'location'].includes(name) ? withoutOtherDay(typed) : typed
+    const cleared: Message | null = next === typed ? null : { key: 'sheets.sales.cashCleared' }
     if (resumed && review) {
-      const next = { ...form, [name]: e.target.value, ...(name === 'date' ? { day: weekday(e.target.value) } : {}) }
-      editVersion.current++; setOutput(null); setDeviceSaved(false); setAcknowledged(false); setStatus(null); setCashoutLink(null); setIssues([])
+      editVersion.current++; setOutput(null); setDeviceSaved(false); setAcknowledged(false); setStatus(cleared); setCashoutLink(null); setIssues([])
       setForm(next); setReview({ ...updateSalesCash(review, next), context: review.context ? { ...review.context, cashout: null, reason: ['date','location'].includes(name) ? '' : review.context.reason } : undefined })
       return
     }
     invalidateReview()
     setStage('files')
     setCashoutLink(null)
-    setForm({ ...form, [e.target.name]: e.target.value, ...(e.target.name === 'date' ? { day: weekday(e.target.value) } : {}) })
+    setStatus(cleared)
+    setForm(next)
   }
 
   async function fillFromCashout() {
@@ -119,7 +139,7 @@ export default function SalesConverter({
       editVersion.current++; setOutput(null); setAcknowledged(false); setDeviceSaved(false)
       const totals = saved.totals
       setCashoutLink(saved.link)
-      const next = {
+      const next = filled.current = {
         ...form,
         amDeposit: dollars(totals.amDeposit),
         pmDeposit: dollars(totals.pmDeposit),
@@ -132,6 +152,14 @@ export default function SalesConverter({
       if (editVersion.current === version && cashoutRequest.current === request) setStatus({ key: errorKey(err) })
     }
   }
+
+  // Waits for the date to be finished, then fills from that day's cash count.
+  const fill = useRef(fillFromCashout); fill.current = fillFromCashout
+  useEffect(() => {
+    if (!refill || busy || !loadCashout || !businessDate(form.date) || !form.location) return
+    const timer = setTimeout(() => { setRefill(false); void fill.current() }, 700)
+    return () => clearTimeout(timer)
+  }, [refill, busy, loadCashout, form.date, form.location])
 
   async function selectFile(key: FileKey, file: File) {
     invalidateReview()
@@ -177,7 +205,7 @@ export default function SalesConverter({
       const prepared = updateSalesCash(reviewSales(sources, safeForm), { ...form, day: weekday(form.date) })
       prepared.sources = prepared.sources.map((source, index) => ({ ...source, fingerprint: results[index].fingerprint }))
       setReview({ ...prepared, context: salesContext(sources, cashoutLink) })
-      setStatus({ key: 'salesReview.prepared' }); setStage('review')
+      setStatus(null); setStage('review')
     } catch (err) {
       setStatus({ key: err instanceof SourceValidationError ? 'importValidation.blocked' : 'importValidation.exportFailed' })
     } finally { converting.current = false; setBusy(false) }
@@ -194,7 +222,7 @@ export default function SalesConverter({
       if (!output) { setOutput(generated); setDeviceSaved(false) }
       setStage('report')
       if (download) { await downloadWorkbookOutput(generated); setStatus({ key: 'salesStages.downloadStarted' }) }
-      else setStatus({ key: 'salesStages.generated' })
+      else setStatus({ key: 'sheets.readyHelp' })
     } catch { setStatus({ key: 'importValidation.exportFailed' }) }
     finally { converting.current = false; setBusy(false) }
   }
@@ -208,124 +236,109 @@ export default function SalesConverter({
     if (snapshot.kind !== 'sales') return
     invalidateReview()
     for (const key of ['general','lunch','dinner'] as const) generation.current[key]++
-    setCashoutLink(snapshot.review.context?.cashout ?? null); setForm({ ...snapshot.review.form, day: weekday(snapshot.review.form.date) }); setFiles({ general: null, lunch: null, dinner: null })
+    setCashoutLink(snapshot.review.context?.cashout ?? null); setRefill(false); filled.current = snapshot.review.context?.cashout ? { ...snapshot.review.form } : {}; setForm({ ...snapshot.review.form, day: weekday(snapshot.review.form.date) }); setFiles({ general: null, lunch: null, dinner: null })
     setValidation({ general: UNCHECKED, lunch: UNCHECKED, dinner: UNCHECKED }); setFileReset(value => value + 1)
     setReview(snapshot.review); setOutput(snapshot.output); setAcknowledged(false); setResumed(true); setIssues([])
-    parsed.current = {}; setStage('review'); setStatus({ key: 'salesStages.restored' })
+    parsed.current = {}; setStage('review'); setOpen(true); setStatus({ key: 'salesStages.restored' })
   }
   useImportResume('sales', restoreSnapshot)
 
-  async function startNext() {
-    if (busy || (Object.values(form).some(Boolean) || Object.values(files).some(Boolean) || review) && !await confirmation.ask({ key: 'importRetention.startWarning' }, true)) return
+  function clear(next = EMPTY_FORM) {
     invalidateReview()
     for (const key of ['general','lunch','dinner'] as const) generation.current[key]++
-    parsed.current = {}; setStage('files'); setCashoutLink(null); setForm(EMPTY_FORM); setFiles({ general: null, lunch: null, dinner: null })
+    parsed.current = {}; setStage('files'); setCashoutLink(null); setRefill(false); filled.current = {}; setForm(next); setFiles({ general: null, lunch: null, dinner: null })
     setValidation({ general: UNCHECKED, lunch: UNCHECKED, dinner: UNCHECKED }); setIssues([]); setResumed(false); setFileReset(value => value + 1)
-    setTimeout(() => focusField('sc-first'), 0)
+  }
+  const started = useRef('')
+  useEffect(() => {
+    if (!start || started.current === start.nonce) return
+    started.current = start.nonce
+    if (start.snapshot) { restoreSnapshot(start.snapshot); return }
+    const [firstName, ...rest] = start.name.split(/\s+/)
+    clear({ ...EMPTY_FORM, firstName, lastName: rest.join(' '), date: start.start, day: weekday(start.start), location: LOCATIONS.find(location => importStore(location) === start.store) ?? '' })
+    setOpen(true)
+  }, [start])  // eslint-disable-line react-hooks/exhaustive-deps -- each nonce opens once
+  async function close(show: 'sheets' | 'saved') {
+    if (busy || !isSaved && !await confirmation.ask({ key: 'sheets.closeWarning' }, true)) return
+    clear(); setOpen(false); onClose(show)
   }
 
   const cashIssues = (['amDeposit', 'pmDeposit', 'amOverShort', 'pmOverShort'] as const).filter(name => form[name].trim() && sourceNumber(form[name]) === null)
   const canAccept = !!businessDate(form.date) && !!importStore(form.location) && !!review && acknowledged && !cashIssues.length && !(needsContextReview(review.context, review.form.date, importStore(review.form.location)) && !review.context?.reason.trim())
   const ready = Object.values(validation).every(value => value.valid && !value.checking)
 
+  const isSaved = !!output && savedOutput === output
+  const editCash = () => { setStage('files'); setTimeout(() => focusField('sc-amDeposit'), 0) }
   return (
-    <InternalTheme><Paper emphasis="active" className={styles.workspace}>
-      <h2 className="text-xl font-semibold text-gray-900">{tr('bookkeeping.sales')}</h2>
-      <ol className={styles.stages} aria-label={tr('salesStages.label')}>
-        {(['files', 'review', 'report'] as const).map((item, index) => <li key={item}><button type="button" data-sales-go={item} aria-current={stage === item ? 'step' : undefined} disabled={busy || item === 'review' && !review || item === 'report' && (!output || !canAccept)} onClick={() => setStage(item)}>{index + 1}. {tr(`salesStages.${item}`)}</button></li>)}
-      </ol>
-      <h3 ref={stageHeading} tabIndex={-1} className="text-lg font-semibold mb-4" data-sales-stage={stage}>{tr(`salesStages.${stage}`)}</h3>
+    <InternalTheme><div className={styles.workspace} data-sales-stage={stage}>
+      <div className={`${kit.bar} print:hidden`}><div><p className="font-medium">{tr('sheets.working', { context: [opened, `${form.firstName} ${form.lastName}`.trim()].filter(Boolean).join(' · ') })}</p></div>
+        <div><Button disabled={busy} onClick={() => void close('sheets')}>{tr('sheets.close')}</Button></div></div>
+      <SheetHeading step={stage === 'files' ? 'fill' : stage === 'review' ? 'review' : 'ready'}>{review && stage !== 'files' && <Button icon="print" onClick={() => window.print()}>{tr('common.print')}</Button>}</SheetHeading>
       {confirmation.dialog}
       <ErrorSummary issues={issues} />
-      <fieldset hidden={stage !== 'files'} disabled={busy} className="min-w-0">
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div>
-          <label htmlFor="sc-first" className={labelClass}>{tr('imports.firstName')}</label>
-          <input id="sc-first" name="firstName" value={form.firstName} onChange={handleInput} autoComplete="given-name" className={inputClass} />
+      <fieldset hidden={stage !== 'files'} disabled={busy} className="min-w-0"><Paper emphasis="active"><PaperSheet title={tr('sheets.sales.title')}>
+        <div className={kit.visit}>
+          <SheetRow>
+            <SheetLine label={tr('sheets.paper.store')} id="sc-location" grow={2}><select id="sc-location" aria-describedby={issues.some(issue => issue.fieldId === 'sc-location') ? 'sc-location-summary-error' : undefined} aria-invalid={issues.some(issue => issue.fieldId === 'sc-location') || undefined} name="location" value={form.location} onChange={handleInput}>
+              <option value="" disabled>{tr('imports.selectLocation')}</option>
+              {LOCATIONS.map(l => <option key={l} value={l}>{l}</option>)}
+            </select></SheetLine>
+          </SheetRow>
+          <SheetRow>
+            <SheetLine label={tr('sheets.paper.date')} id="sc-date"><input id="sc-date" aria-describedby={issues.some(issue => issue.fieldId === 'sc-date') ? 'sc-date-summary-error' : undefined} aria-invalid={issues.some(issue => issue.fieldId === 'sc-date') || undefined} name="date" type="date" value={form.date} onChange={handleInput} /></SheetLine>
+            <SheetLine label={tr('imports.day')} id="sc-day"><input id="sc-day" name="day" value={form.day ? tr(`weekday.${form.day.toLowerCase()}` as TranslationKey) : ''} readOnly /></SheetLine>
+          </SheetRow>
+          <SheetRow>
+            <SheetLine label={tr('imports.firstName')} id="sc-first"><input id="sc-first" name="firstName" value={form.firstName} onChange={handleInput} autoComplete="given-name" /></SheetLine>
+            <SheetLine label={tr('imports.lastName')} id="sc-last"><input id="sc-last" name="lastName" value={form.lastName} onChange={handleInput} autoComplete="family-name" /></SheetLine>
+          </SheetRow>
         </div>
-        <div>
-          <label htmlFor="sc-last" className={labelClass}>{tr('imports.lastName')}</label>
-          <input id="sc-last" name="lastName" value={form.lastName} onChange={handleInput} autoComplete="family-name" className={inputClass} />
-        </div>
-        <div>
-          <label htmlFor="sc-day" className={labelClass}>{tr('imports.day')}</label>
-          <input id="sc-day" name="day" value={form.day ? tr(`weekday.${form.day.toLowerCase()}` as TranslationKey) : ''} readOnly className={inputClass} />
-        </div>
-        <div>
-          <label htmlFor="sc-date" className={labelClass}>{tr('common.date')}</label>
-          <input id="sc-date" aria-describedby={issues.some(issue => issue.fieldId === 'sc-date') ? 'sc-date-summary-error' : undefined} aria-invalid={issues.some(issue => issue.fieldId === 'sc-date') || undefined} name="date" type="date" value={form.date} onChange={handleInput} className={inputClass} />
-        </div>
-        <div className="sm:col-span-2">
-          <label htmlFor="sc-location" className={labelClass}>{tr('imports.location')}</label>
-          <select id="sc-location" aria-describedby={issues.some(issue => issue.fieldId === 'sc-location') ? 'sc-location-summary-error' : undefined} aria-invalid={issues.some(issue => issue.fieldId === 'sc-location') || undefined} name="location" value={form.location} onChange={handleInput} className={inputClass}>
-            <option value="" disabled>{tr('imports.selectLocation')}</option>
-            {LOCATIONS.map(l => <option key={l} value={l}>{l}</option>)}
-          </select>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-6">
-        {(['general', 'lunch', 'dinner'] as FileKey[]).map(key => (
-          <SourceFileInput key={`${key}:${fileReset}`} id={`sc-file-${key}`} label={`imports.${key}`} accept=".xlsx,.xls,.csv"
-            beforeReplace={() => files[key] || review ? confirmation.ask({ key: 'importRetention.replaceWarning' }, true) : Promise.resolve(true)}
-            file={files[key]} validation={validation[key]} disabled={busy} onFile={file => { void selectFile(key, file) }} />
-        ))}
-      </div>
-
-      <Button id="sc-prepare" onClick={() => { if (review) setStage('review'); else void handlePrepare() }} disabled={!review && !ready || busy} variant="primary" className="mt-4">{tr('salesReview.prepare')}</Button>
+        <section className={kit.section}><h4>{tr('sheets.sales.files')}</h4><div className={kit.files}>
+          {(['general', 'lunch', 'dinner'] as FileKey[]).map(key => (
+            <SourceFileInput key={`${key}:${fileReset}`} id={`sc-file-${key}`} label={`imports.${key}`} accept=".xlsx,.xls,.csv"
+              beforeReplace={() => files[key] || review ? confirmation.ask({ key: 'importRetention.replaceWarning' }, true) : Promise.resolve(true)}
+              file={files[key]} validation={validation[key]} disabled={busy} onFile={file => { void selectFile(key, file) }} />
+          ))}
+        </div></section>
+        <section className={kit.section}><h4>{tr('sheets.sales.paper')}</h4>
+          <div className="mb-3 print:hidden">{loadCashout
+            ? <Button icon="cash" disabled={busy} onClick={fillFromCashout}>{tr('imports.fillCashout')}</Button>
+            : <p className="text-sm">{tr('imports.unlockCashout')}</p>}</div>
+          <table className={kit.ruled}><tbody>{([
+            ['amDeposit', 'sheets.sales.amDeposit'], ['pmDeposit', 'sheets.sales.pmDeposit'], ['amOverShort', 'sheets.sales.amOver'], ['pmOverShort', 'sheets.sales.pmOver'],
+          ] as const).map(([name, label]) => <tr key={name}>
+            <th scope="row"><label htmlFor={`sc-${name}`}>{tr(label)}</label></th>
+            <td className={`${kit.entry} ${name.endsWith('OverShort') ? signClass(sourceNumber(form[name])) : ''}`}>
+              <input id={`sc-${name}`} aria-invalid={cashIssues.includes(name) || undefined} aria-describedby={cashIssues.includes(name) ? `sc-${name}-error` : undefined} name={name} inputMode="decimal" autoComplete="off" value={form[name]} onChange={handleInput} />
+              {cashIssues.includes(name) && <p id={`sc-${name}-error`} role="alert">{tr(name.endsWith('Deposit') ? 'importValidation.manualDeposit' : 'importValidation.manualDifference', { shift: name.startsWith('am') ? 'AM' : 'PM' })}</p>}
+            </td>
+          </tr>)}</tbody></table>
+        </section>
+      </PaperSheet></Paper>
+      <div className={styles.actions}><Button id="sc-prepare" onClick={() => { if (cashIssues.length) focusField(`sc-${cashIssues[0]}`); else if (review) setStage('review'); else void handlePrepare() }} disabled={!review && !ready || busy} variant="primary">{tr('sheets.review')}</Button></div>
       </fieldset>
-      <fieldset hidden={stage !== 'review'} disabled={busy} className="min-w-0">
-      <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-gray-900">{tr('dashboard.deposits')}</h3>
-        {loadCashout ? (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={fillFromCashout}
-            className="px-3 py-1.5 rounded-lg border border-gray-300 text-sm font-medium hover:bg-gray-50"
-          >
-            {tr('imports.fillCashout')}
-          </button>
-        ) : (
-          <span className="text-xs text-gray-500">{tr('imports.unlockCashout')}</span>
-        )}
-      </div>
-      <div className="grid grid-cols-2 gap-4 mt-2">
-        {([
-          ['amDeposit', tr('cash.shiftDeposit', { shift: 'AM' })],
-          ['amOverShort', tr('cash.shiftOverShort', { shift: 'AM' })],
-          ['pmDeposit', tr('cash.shiftDeposit', { shift: 'PM' })],
-          ['pmOverShort', tr('cash.shiftOverShort', { shift: 'PM' })],
-        ] as const).map(([name, label]) => (
-          <div key={name}>
-            <label htmlFor={`sc-${name}`} className={labelClass}>{label}</label>
-            <input id={`sc-${name}`} aria-invalid={cashIssues.includes(name) || undefined} aria-describedby={issues.some(issue => issue.fieldId === `sc-${name}`) ? `sc-${name}-summary-error` : undefined} name={name} inputMode="decimal" value={form[name]} onChange={handleInput} className={inputClass} />
-          </div>
-        ))}
-      </div>
-      {cashIssues.map(name => <p key={name} role="alert"><a href={`#sc-${name}`} onClick={event => { event.preventDefault(); focusField(`sc-${name}`) }}>{tr(name.endsWith('Deposit') ? 'importValidation.manualDeposit' : 'importValidation.manualDifference', { shift: name.startsWith('am') ? 'AM' : 'PM' })}</a></p>)}
-      </fieldset>
-      <p id="sc-status" role="status" className="mt-2 text-sm text-gray-700 min-h-5">{status ? tr(status.key, status.params) : null}</p>
+      <p id="sc-status" role="status" className="mt-2 mb-5 text-sm text-gray-700 print:hidden">{status ? tr(status.key, status.params) : null}</p>
 
-      {resumed && <p className="mt-3 text-sm text-gray-700">{tr('salesStages.restored')}</p>}
-      <fieldset hidden={stage !== 'review'} disabled={busy}>{review && <SalesReview onEditContext={() => { setStage('files'); setTimeout(() => focusField('sc-location'), 0) }} onReason={reason => { if (reason === review.context?.reason) return; editVersion.current++; setReview({ ...review, context: { ...(review.context ?? { policy: 'DEC-01-v1', sources: ['general','lunch','dinner'].map(slot => ({ slot, dates: [], stores: [], uncertain: true })), cashout: null }), reason } }); setOutput(null); setAcknowledged(false); setDeviceSaved(false) }} review={review} acknowledged={acknowledged} onAcknowledge={setAcknowledged} />}</fieldset>
+      {review && stage !== 'files' && <Paper emphasis="active"><SalesPage review={review} /></Paper>}
+      <fieldset hidden={stage !== 'review'} disabled={busy} className="min-w-0 print:hidden">{review && <SalesReview onEditCash={editCash} onEditContext={() => { setStage('files'); setTimeout(() => focusField('sc-location'), 0) }} onReason={reason => { if (reason === review.context?.reason) return; editVersion.current++; setReview({ ...review, context: { ...(review.context ?? { policy: 'DEC-01-v1', sources: ['general','lunch','dinner'].map(slot => ({ slot, dates: [], stores: [], uncertain: true })), cashout: null }), reason } }); setOutput(null); setAcknowledged(false); setDeviceSaved(false) }} review={review} acknowledged={acknowledged} onAcknowledge={setAcknowledged} />}</fieldset>
       <div hidden={stage !== 'review'} className={styles.actions}>
-        <Button onClick={() => setStage('files')} disabled={busy}>{tr('salesStages.backFiles')}</Button>
-        <Button id="sc-accept" onClick={() => void handleConvert()} disabled={!canAccept || busy} variant="primary">{tr('salesStages.accept')}</Button>
+        <Button onClick={() => setStage('files')} disabled={busy}>{tr('sheets.edit')}</Button>
+        <Button id="sc-accept" onClick={() => void handleConvert()} disabled={!canAccept || busy} variant="primary">{tr('sheets.accept')}</Button>
       </div>
       <div hidden={stage !== 'report'}>
         {output && <p className="mt-3 break-all">{output.filename}</p>}
+        {isSaved && <p className="mt-3">{tr('sheets.reportSaved')}</p>}
         <div className={styles.actions}>
           <Button onClick={() => setStage('review')} disabled={busy}>{tr('salesStages.backReview')}</Button>
-          <Button id="sc-download" onClick={() => void handleConvert(true)} disabled={!canAccept || busy || !output} variant="primary">{tr('salesStages.download')}</Button>
-          <Button id="sc-next" disabled={busy} onClick={() => void startNext()}>{tr('importRetention.startNext')}</Button>
+          <Button id="sc-download" onClick={() => void handleConvert(true)} disabled={!canAccept || busy || !output} variant={isSaved || !token ? 'primary' : undefined}>{tr('salesStages.download')}</Button>
+          {isSaved && <Button data-sheet-done disabled={busy} onClick={() => void close('saved')}>{tr('sheets.seeSaved')}</Button>}
         </div>
       </div>
-      <details open={stage === 'report'}><summary>{tr('salesStages.copies')}</summary>
-      <ImportHistory sources={Object.values(files).filter((file): file is File => !!file)} token={token} context={context} snapshot={snapshot} preparer={`${form.firstName} ${form.lastName}`.trim()} accepted={acknowledged} busy={busy} hasWork={!!review} onRestore={restoreSnapshot} />
+      <div hidden={stage !== 'report'} className="print:hidden"><ImportHistory sources={Object.values(files).filter((file): file is File => !!file)} token={token} context={context} snapshot={snapshot} preparer={`${form.firstName} ${form.lastName}`.trim()} accepted={acknowledged} busy={busy} onSaved={record => { setSavedOutput(output); onSaved(record) }} /></div>
+      <details className={`${kit.checks} print:hidden`}><summary>{tr('importRetention.recovery')}</summary>
       <ImportRecovery context={context} preparer={`${form.firstName} ${form.lastName}`.trim()} snapshot={snapshot}
         hasWork={Object.values(form).some(Boolean) || Object.values(files).some(Boolean) || !!review} busy={busy} onRestore={restoreSnapshot} onSaved={setDeviceSaved} />
       </details>
-    </Paper></InternalTheme>
+    </div></InternalTheme>
   )
 }

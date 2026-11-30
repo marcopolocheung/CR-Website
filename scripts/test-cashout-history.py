@@ -9,6 +9,7 @@ import subprocess
 from urllib.parse import urlsplit, parse_qs
 from playwright.sync_api import sync_playwright, expect
 from pypdf import PdfReader
+import cash_sheet_steps as steps
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('base')
@@ -40,25 +41,22 @@ def shot(page, name):
 def unlock(page):
     page.wait_for_load_state('networkidle')
     expect(page.locator('[data-shell-ready=true]')).to_be_visible()
-    visible(page, '#cashout-code').fill(TOKEN)
-    page.get_by_role('button', name='Unlock', exact=True).click()
-    expect(visible(page, '#cashout-code')).to_have_count(0)
+    steps.code(page, TOKEN)
 def start(page):
     page.goto(args.base + '/internal/bookkeeping')
-    unlock(page)
-    visible(page, '#cashout-store').select_option('CR2')
-    visible(page, '#cashout-date').fill(DAY)
-    visible(page, '#draft-preparer').fill('Original preparer')
-    page.get_by_role('button', name='Start new draft', exact=True).click()
+    page.wait_for_load_state('networkidle')
+    steps.start(page, 'cash-out', 'Original preparer', 'CR2', DAY, token=TOKEN)
     visible(page, '#am-0-name').fill('Unchanged draft')
     visible(page, '#am-0-10000-amount').fill('300.00')
-    page.locator('[data-drawer-select="pm-0"]').click()
     visible(page, '#pm-0-1').fill('0')
 def cash_bytes(page):
     return page.evaluate('''() => Object.fromEntries(Object.keys(localStorage).filter(k => k.startsWith('cr-internal-draft:')).map(k => [k,localStorage.getItem(k)]))''')
 def cash_payload(page): return json.loads(next(iter(cash_bytes(page).values())))['payload']
+def shown(page, stamp): return page.evaluate('s => new Date(s).toLocaleString()', stamp)  # Local time, to the second.
+def lookup(page):
+    steps.tab(page,'saved'); page.get_by_role('link',name='Find older cash days',exact=True).click()
 def browse(page):
-    page.get_by_role('link',name='Saved cash days',exact=True).click()
+    lookup(page)
     expect(visible(page, '#cash-history-store')).to_be_visible()
     visible(page, '#cash-history-store').select_option('CR2')
     visible(page, '#cash-history-to').fill(DAY)
@@ -75,7 +73,7 @@ def copy_form(page):
 def return_cash(page):
     page.get_by_role('link',name='Return to cash draft',exact=True).click()
     expect(visible(page, '#cashout-editor')).to_be_visible()
-def save(page): visible(page,'#cashout-save').click()
+def save(page): steps.save_day(page)
 def review(page):
     expect(visible(page,'[data-cash-comparison]')).to_be_visible()
     page.get_by_role('button',name='Review replacement',exact=True).click()
@@ -149,16 +147,16 @@ with sync_playwright() as p:
     assert cash_bytes(page) == before
     expect(page.locator('[data-lookup-detail] input:not([readonly])')).to_have_count(0)
     expect(page.locator('[data-lookup-detail] [data-cashier-card]')).to_have_count(2)
-    expect(page.locator('[data-lookup-detail]')).to_contain_text('2026-11-14T18:00:00.000Z')
+    expect(page.locator('[data-lookup-detail]')).to_contain_text(shown(page,'2026-11-14T18:00:00.000Z'))
     assert len(mode['writes']) == 0
     shot(page,'saved-day-desktop')
     copy_form(page); cancel(page)
     return_cash(page)
     expect(visible(page,'#pm-0-1')).to_have_value('0')
-    expect(page.locator('[data-drawer-select="pm-0"]')).to_have_attribute('aria-selected','true')
+    expect(visible(page,'#cashout-editor [data-cashier-card]')).to_have_count(2)
     assert cash_bytes(page) == before
-    record('browse and cancel preserve active draft bytes, raw Count/Amount, selected drawer',raw)
-    page.get_by_role('link',name='Saved cash days',exact=True).click()
+    record('browse and cancel preserve active draft bytes, raw Count/Amount, every drawer',raw)
+    lookup(page)
     expect(visible(page,'#cash-history-store')).to_have_value('CR2')
     expect(visible(page,'#cash-history-to')).to_have_value(DAY)
     expect(page.locator('[data-lookup-detail] [data-saved-cash-detail]')).to_be_visible()
@@ -182,12 +180,12 @@ with sync_playwright() as p:
     # Changed baseline must be reviewable before a modal permits replacement.
     mode['docs'][('CR2',OTHER)] = document(stamp='2026-11-14T18:30:00.000Z',count=4)
     save(page)
-    expect(visible(page,'[data-cash-comparison]')).to_contain_text('18:30:00')
+    expect(visible(page,'[data-cash-comparison]')).to_contain_text(shown(page,'2026-11-14T18:30:00.000Z'))
     expect(page.get_by_role('dialog')).not_to_be_visible()
     shot(page,'changed-baseline-comparison')
     mode['docs'][('CR2',OTHER)] = document(stamp='2026-11-14T18:45:00.000Z',count=5)
     page.get_by_role('button',name='Review replacement',exact=True).click()
-    expect(visible(page,'[data-cash-comparison]')).to_contain_text('18:45:00')
+    expect(visible(page,'[data-cash-comparison]')).to_contain_text(shown(page,'2026-11-14T18:45:00.000Z'))
     expect(page.get_by_role('dialog')).not_to_be_visible()
     review(page); expect(page.get_by_role('dialog')).to_contain_text('differs from your baseline')
     cancel(page); assert not mode['writes']
@@ -196,7 +194,7 @@ with sync_playwright() as p:
     assert mode['writes'][-1]['sheet']['am'][0]['counts'][0] == 3
     record('changed baseline review, cancel, explicit replacement, successful read-back',True)
     # Successful ack is separate from list refresh.
-    mode['history'] = 'failed'; visible(page,'#am-0-name').fill('Acknowledged')
+    mode['history'] = 'failed'; steps.edit(page); visible(page,'#am-0-name').fill('Acknowledged')
     save(page); review(page); accept(page)
     expect(feedback(page)).to_contain_text('history')
     expect(feedback(page)).to_have_attribute('data-save-state','server')
@@ -235,8 +233,8 @@ with sync_playwright() as p:
     expect(page.locator('[data-lookup-detail] [data-saved-cash-detail]')).to_be_visible()
     copy_form(page); accept(page)
     expect(visible(page,'#cashout-editor')).to_be_visible()
-    expect(page.locator('#cashout-store')).to_have_value('CR3')
-    expect(page.locator('#cashout-date')).to_have_value(OTHER)
+    expect(page.locator('#cash-store')).to_have_value('CR3')
+    expect(page.locator('#cash-date')).to_have_value(OTHER)
     assert len(cash_bytes(page)) == 1 and not mode['writes']
     record('direct-link copy creates exact CR3 draft when no cash editor was mounted',True)
     ctx.close()
@@ -246,10 +244,8 @@ with sync_playwright() as p:
     mode['write']='lost'; save(page)
     expect(feedback(page)).to_contain_text('outcome is uncertain')
     assert len(mode['writes']) == 1
-    page.once('dialog',lambda dialog:dialog.accept()); page.reload(); unlock(page)
-    visible(page,'#cashout-store').select_option('CR2'); visible(page,'#cashout-date').fill(DAY)
-    visible(page,'#draft-preparer').fill('Resumed preparer')
-    page.get_by_role('button',name='Resume as a copy',exact=True).click()
+    page.once('dialog',lambda dialog:dialog.accept()); page.reload(); page.wait_for_load_state('networkidle'); steps.tab(page,'saved'); unlock(page)
+    steps.resume_count(page,'Original preparer','Resumed preparer',matches_saved=True)  # It did reach the server.
     expect(feedback(page)).to_contain_text('frozen attempt')
     mode['write']='ok'; save(page)
     expect(feedback(page)).to_contain_text('No additional save was sent')
@@ -263,7 +259,7 @@ with sync_playwright() as p:
     mode['write']='offline'; save(page)
     expect(feedback(page)).to_contain_text('outcome is uncertain')
     mode['docs'][('CR2',DAY)] = document(day=DAY,count=8)
-    visible(page,'#pm-0-1').fill('9')
+    steps.edit(page); visible(page,'#pm-0-1').fill('9')
     mode['read']='failed'; save(page)
     expect(feedback(page)).to_contain_text('No retry was sent')
     assert len(mode['writes']) == 1
@@ -274,7 +270,8 @@ with sync_playwright() as p:
     assert len(mode['writes']) == 1
     mode['write']='ok'; review(page); accept(page)
     expect(feedback(page)).to_have_attribute('data-save-state','device')
-    expect(visible(page,'#pm-0-1')).to_have_value('9')
+    expect(visible(page,'#cashout-editor #pm-0-1')).to_have_text('9')
+    steps.edit(page); expect(visible(page,'#pm-0-1')).to_have_value('9')
     assert len(mode['writes']) == 2 and mode['writes'][1] == mode['writes'][0]
     record('divergent retry blocks on read failure, preserves both copies, confirms frozen replacement and retains newer input',True)
     ctx.close()
@@ -286,14 +283,19 @@ with sync_playwright() as p:
     expect(page.get_by_role('dialog')).to_contain_text('Retry the frozen attempt')
     accept(page)
     expect(feedback(page)).to_have_attribute('data-save-state','sending')
-    visible(page,'#pm-0-1').fill('17')
+    # Nothing can be edited while a save is being sent.
+    expect(visible(page,'#cashout-editor input')).to_have_count(0)
+    expect(page.get_by_role('button',name='Edit sheet',exact=True).filter(visible=True)).to_be_disabled()
     r,key,payload,cors = mode['held'].pop()
     mode['docs'][key] = dict(v=1,store=key[0],date=key[1],**payload,updatedAt='2026-11-14T19:00:00.000Z')
     r.fulfill(status=200,headers=cors,content_type='application/json',body=json.dumps({'extraMoney':payload['sheet'].get('extraMoney','')}))
-    expect(feedback(page)).to_have_attribute('data-save-state','device')
-    expect(visible(page,'#pm-0-1')).to_have_value('17')
+    expect(feedback(page)).to_have_attribute('data-save-state','server')
     assert len(mode['writes']) == 2 and mode['writes'][0] == mode['writes'][1]
-    record('missing read-back allows explicit frozen retry; edits during request stay unsaved',True)
+    # A later edit isn't called saved.
+    steps.edit(page); visible(page,'#pm-0-1').fill('17')
+    expect(feedback(page)).to_have_attribute('data-save-state','device')
+    assert len(mode['writes']) == 2
+    record('missing read-back allows explicit frozen retry; no edits during the request; later edits stay unsaved',True)
     ctx.close()
 
     # Preflight must not write when it cannot establish current saved context.

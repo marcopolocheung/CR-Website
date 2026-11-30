@@ -11,8 +11,19 @@
 
 ## What exists
 
-- Both converters work without the manager code. Sales converter can **fill AM/PM deposit and over/short from the saved cash out** when the code is entered. That removes the retyping the owner asked to eliminate.
-- Tabs with hash links (`#sales`, `#hours`), and panels stay mounted so a half-filled form survives tab switches. Good.
+**Cash** (`/internal/bookkeeping`) covers the cash count, daily sales report, employee hours, and scheduled vs actual. All four follow the Forms steps: pick a card, fill in a short start box, complete the sheet, review it, then save or download. The gaps and ideas below are from before this redesign (November 2026).
+
+- **Tabs:** Cash sheets (the cards) and Drafts & saved. `#cash-out` opens the cards, `#count` shows an open count, and `#sales`, `#hours` and `#comparison` open that sheet or its start box. Cash stays highlighted in the menu for all four.
+- **Open sheets** stay mounted. **Still open** lists the others, and Forms uses the same button. Opening a second sheet of the same kind asks first and names the one already open; the comparison is replaced without asking.
+- **Manager code:** needed for the cash count and comparison. Sales and hours can start without it, but saving to the server needs it.
+- **Changing a count's store or date:** nothing changes until the user chooses to move the count, start a blank one, look up that day, or keep the current one. Review, Print and Fill from Toast stay off until then. Moving saves the new draft first. It removes the old one only if no save was ever attempted; this is the only place a draft is removed.
+- **Saving a count:** nothing can be edited while a save is being sent. `useCashSave.ts` still compares with the saved day and guards against saving twice.
+- **Cash amounts on the sales report:** changing the store or date clears any amounts filled from a cash count and not edited since. If none of the four were edited, they refill from the new day's count when Cash is unlocked. Typed amounts stay.
+- **Drafts & saved:** shows device drafts, saved cash days from the last 30 days, and sales and hours reports saved or found since the page loaded. The Worker can only find saved reports by exact store and dates, so listing them all would need a Worker change.
+- **Colors:** over is green with +, under is red with −, AM is gold and PM is dark blue. The Excel files don't use them.
+- **Printing:** one AM drawer and one PM drawer fit on one page. Long cashier names wrap. The comparison's notes and combined hours always print, even when hidden on screen.
+- After changing how a sheet looks, rerun `scripts/build-sheet-previews.py` to update its card picture.
+- The browser tests share their steps in `scripts/cash_sheet_steps.py` and `scripts/import_browser_helpers.py`.
 
 ## Gaps
 

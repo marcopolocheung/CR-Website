@@ -17,12 +17,17 @@ import type { FormEvent, SetStateAction } from 'react'
 import { useInternalLanguage } from './InternalLanguage'
 import { LabeledInput, EmptyState, SaveFeedback, focusField, useConfirmation } from './Feedback'
 import DraftChooser, { downloadDraftSource } from './DraftChooser'
-import { newDraft, saveDraft, type Draft, type DraftContext } from '@/lib/internal-tools/drafts'
-import { isCashoutDraftSheet, readUnassignedCashout, changeCount, changeAmount, countInput, amountInput, parseCountInput, parseDenominationAmount, type CashoutDraftCashier, type CashoutDraftSheet } from '@/lib/internal-tools/cashout-draft'
+import { draftKey, newDraft, saveDraft, type Draft, type DraftContext } from '@/lib/internal-tools/drafts'
+import { isCashoutDraftSheet, readUnassignedCashout, changeCount, changeAmount, stepCount, countInput, amountInput, parseCountInput, parseDenominationAmount, type CashoutDraftCashier, type CashoutDraftSheet } from '@/lib/internal-tools/cashout-draft'
 import { businessDate } from '@/lib/internal-tools/contracts'
 import { useNavigationProtection } from './NavigationProtection'
 import EntryWorkspace from './EntryWorkspace'
-import CountKeypad from './CountKeypad'
+import { Button, Paper } from './ui/controls'
+import { PaperSheet, SheetHeading, SheetLine, SheetRow, SignedCell, StoreMark, paperDate } from './SheetKit'
+import type { SheetStart } from './CashStart'
+import kit from './sheet-kit.module.css'
+import { readCashRecovery } from '@/lib/internal-tools/cashout-save'
+import { canonicalJson } from '@/lib/internal-tools/json'
 import { errorKey, type Message } from '@/lib/internal-tools/i18n'
 import {
   DENOMINATIONS,
@@ -53,11 +58,21 @@ const emptySheet = (): Sheet => ({ am: [newCashier()], pm: [newCashier()], zRepo
 const inputClass =
   'min-h-11 w-full border border-gray-300 rounded-lg px-3 py-2 text-base focus:outline-none focus:ring-2 focus:ring-red-500 print:min-h-0 print:py-2 print:text-sm'
 
-function Money({ cents, signed }: { cents: number | null; signed?: boolean }) {
-  const { t: tr } = useInternalLanguage()
-  if (cents === null) return <span data-cash-money className="font-mono font-semibold text-gray-400" title={tr('cash.missingFigure')}>—</span>
-  const color = !signed || cents === 0 ? 'text-gray-900' : cents < 0 ? 'text-red-600' : 'text-green-700'
-  return <span data-cash-money className={`font-mono font-semibold ${color}`}>{signed && cents > 0 ? '+' : ''}{formatCents(cents)}</span>
+function Money({ cents }: { cents: number }) {
+  return <span data-cash-money className="font-mono font-semibold">{formatCents(cents)}</span>
+}
+
+/** Touch and mouse arrows beside a box. Keyboards use the Up and Down keys in the box itself, so Tab still moves box to box. */
+function Steps({ cashier, index, field, onStep, children }: { cashier: CashoutDraftCashier; index: number; field: 'count' | 'amount'; onStep: (by: 1 | -1) => void; children: React.ReactNode }) {
+  const { t } = useInternalLanguage(), amount = formatCents(DENOMINATIONS[index])
+  return <div className={kit.steps} onKeyDown={event => {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown' || event.altKey || event.ctrlKey || event.metaKey) return
+    event.preventDefault(); onStep(event.key === 'ArrowUp' ? 1 : -1)
+  }}>
+    {children}
+    {([-1, 1] as const).map(by => <button key={by} type="button" tabIndex={-1} data-step={by === 1 ? 'up' : 'down'} disabled={!stepCount(cashier, index, by, field)}
+      aria-label={t(`sheets.cash.${field}${by === 1 ? 'Up' : 'Down'}`, { amount })} onClick={() => onStep(by)}><Icon name="chevron" size={18} /></button>)}
+  </div>
 }
 
 /** Manager code gate. Same token as the scheduler demo; kept in memory only, never stored. */
@@ -101,20 +116,16 @@ export function CodeGate({ onUnlock, title, id = 'cashout-code' }: { onUnlock: (
   )
 }
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div className="flex justify-between text-sm py-1">
-      <span className="text-gray-600">{label}</span>
-      {children}
-    </div>
-  )
+type CashOutProps = {
+  token: string; onUnlock: (token: string) => void; onLocked: () => void
+  start: SheetStart | null; onOpen: (context: string | null) => void; onClose: (show: 'draft' | 'saved') => void
+  onFind: (store: CashoutStore, date: string) => void
+}
+export default function CashOut(props: CashOutProps) {
+  return <CashOutWorkspace {...props} />
 }
 
-export default function CashOut({ token, onUnlock, onLocked }: { token: string; onUnlock: (token: string) => void; onLocked: () => void }) {
-  return <CashOutWorkspace token={token} onUnlock={onUnlock} onLocked={onLocked} />
-}
-
-function CashOutWorkspace({ token, onUnlock, onLocked }: { token: string; onUnlock: (token: string) => void; onLocked: () => void }) {
+function CashOutWorkspace({ token, onUnlock, onLocked, start, onOpen, onClose, onFind }: CashOutProps) {
   const visible = useWorkspaceVisible()
   const { t } = useInternalLanguage()
   const inShell = useShellAvailable()
@@ -125,6 +136,7 @@ function CashOutWorkspace({ token, onUnlock, onLocked }: { token: string; onUnlo
   const activeRef = useRef<Draft<Sheet> | null>(null)
   const [storageFailed, setStorageFailed] = useState(false)
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null)
+  const [moved, setMoved] = useState<Message[]>([])
   const [legacy, setLegacy] = useState<string | null>(null)
   const [legacyChanged, setLegacyChanged] = useState(false)
   const confirmation = useConfirmation()
@@ -152,7 +164,35 @@ function CashOutWorkspace({ token, onUnlock, onLocked }: { token: string; onUnlo
       return saved
     } catch { setStorageFailed(true); return false }
   }, [])
-  const open = (draft: Draft<Sheet>) => { if (draft.context.task !== 'cash-out' || !draft.context.businessDate) return; setStore(draft.context.storeId); setDate(draft.context.businessDate); setLastSavedAt(null); activeRef.current = draft; setActive(draft); persist(draft.payload) }
+  const open = (draft: Draft<Sheet>) => { if (draft.context.task !== 'cash-out' || !draft.context.businessDate) return; setStore(draft.context.storeId); setDate(draft.context.businessDate); setLastSavedAt(null); setMoved([]); activeRef.current = draft; setActive(draft); persist(draft.payload) }
+  /** Moves this count to another store or day, or leaves it as a draft and starts a blank one there. */
+  const changeDay = (storeId: CashoutStore, day: string, keep: boolean) => {
+    const current = activeRef.current, parsed = businessDate(day)
+    if (!current || !parsed || !persist(current.payload)) return
+    const from = `${current.context.storeId} · ${paperDate(current.context.businessDate!)}`
+    const next = newDraft({ task: 'cash-out', storeId, businessDate: parsed }, current.preparer, keep ? current.payload : emptySheet())
+    if (keep) {
+      try {
+        // The moved copy must be on the device before the old one goes. A count that was ever sent keeps its own copy and save record.
+        if (saveDraft(localStorage, next, isCashoutDraftSheet).state !== 'saved') { setStorageFailed(true); return }
+        const sent = readCashRecovery(localStorage, current)
+        if (sent.state === 'ready' && !sent.value.attempt && sent.value.baseline === undefined) localStorage.removeItem(draftKey(current))
+      } catch { setStorageFailed(true); return }
+    }
+    open(next)
+    const { am, pm, zReport } = next.payload
+    setMoved([{ key: keep ? 'sheets.cash.moved' : 'sheets.cash.startedBlank', params: { from } },
+      ...(zReport.trim() || [...am, ...pm].some(cashier => cashier.toast.trim()) ? [{ key: 'sheets.cash.checkToast' as const, params: { from } }] : [])])
+  }
+  const started = useRef('')
+  useEffect(() => {
+    const day = start && businessDate(start.start)
+    if (!start || !day || start.store === 'both' || !token || started.current === start.nonce) return
+    started.current = start.nonce
+    open(newDraft({ task: 'cash-out', storeId: start.store, businessDate: day }, start.name, start.draft?.payload ?? emptySheet(), start.draft ? { source: start.draft } : {}))
+  }, [start, token])  // eslint-disable-line react-hooks/exhaustive-deps -- each nonce opens once
+  const activeId = active?.id
+  useEffect(() => { const current = activeRef.current; onOpen(current ? `${current.context.storeId} · ${current.context.businessDate}` : null) }, [activeId, onOpen])
   const copyTransition = useCashCopyTransition()
   useEffect(() => {
     if (!copyTransition.pending || !token) return
@@ -180,22 +220,21 @@ function CashOutWorkspace({ token, onUnlock, onLocked }: { token: string; onUnlo
   const session = useManagerSession()
   const transitions = useWorkTransitions()
   useNavigationProtection({ scope: 'cash', dirty: false, deviceSaved: !storageFailed, checkpoint: () => !activeRef.current || persist(activeRef.current.payload), leave: () => { activeRef.current = null; setActive(null); requestAnimationFrame(() => { const gate = document.querySelector<HTMLInputElement>('[data-internal-workspace]:not([hidden]) #cashout-code'); gate?.focus() }) } })
-  const leave = (lock = false, nextDate?: string) => {
+  const leave = (lock = false, nextDate?: string): boolean => {
     const current = activeRef.current
-    if (current && !persist(current.payload)) return
+    if (current && !persist(current.payload)) return false
     activeRef.current = null
     setActive(null)
     if (nextDate) setDate(nextDate)
     if (lock) { onLocked(); requestAnimationFrame(() => focusField('cashout-code')) }
-    else requestAnimationFrame(() => focusField('draft-preparer'))
+    return true
   }
-  useShellTask('cash', { context: token && context ? `${STORE_LABELS[store]} · ${date}` : null, onLock: token ? () => leave(true) : undefined, lockLabel: active ? 'drafts.handoff' : 'shell.lock' })
+  const close = (show: 'draft' | 'saved') => void transitions.change(() => { if (leave()) onClose(show) })
+  useShellTask('cash', { context: token && active && context ? `${STORE_LABELS[store]} · ${date}` : null, onLock: token ? () => { leave(true) } : undefined, lockLabel: active ? 'drafts.handoff' : 'shell.lock' })
   return <div className={`${internalThemeClassName} ${styles.workspace}`}>
     {!token && visible && <CodeGate onUnlock={onUnlock} />}
     <div hidden={!token}>
-    <a className="inline-flex min-h-11 items-center underline print:hidden" href={`${(process.env.NEXT_PUBLIC_BASE_PATH ?? '').replace(/\/$/, '')}/internal/cash-history`}>{t('cash.lookup.title')}</a>
-    <details open={!active} className={styles.context} data-cash-context>
-    <summary>{t(active ? 'cash.focus.context' : 'cash.focus.setup')}</summary>
+    {!active && <div data-cash-context>
     <div className="mb-4 flex flex-wrap items-end gap-3">
       <div className="min-w-0 max-w-full"><label htmlFor="cashout-store" className="mb-1 block text-sm font-medium text-gray-700">{t('common.store')}</label>
         <select id="cashout-store" value={store} disabled={!!active} onChange={event => setStore(event.target.value as CashoutStore)} className={inputClass}>
@@ -211,19 +250,6 @@ function CashOutWorkspace({ token, onUnlock, onLocked }: { token: string; onUnlo
       </div>}
     </div>
     {legacyChanged && <p role="alert" className="my-3 text-sm text-amber-900">{t('cash.legacyChanged')}</p>}
-    {storageFailed && <p role="alert" className="my-3 text-sm text-red-700">{t('drafts.storageUnavailable')}</p>}
-    {active ? <>
-      <div className="mb-4 rounded-lg border border-gray-200 bg-gray-50 p-3 print:hidden">
-        <p className="break-words text-sm font-medium">{t('drafts.active', { store, date, preparer: active.preparer })}</p>
-        <p className="text-xs text-gray-600">{lastSavedAt ? t('drafts.savedAt', { time: lastSavedAt }) : t('common.unsaved')}</p>
-        <div className="mt-2 flex flex-wrap gap-2">
-          <button type="button" onClick={() => void transitions.change(() => leave())} className="min-h-11 rounded-lg border border-gray-300 px-3 py-2 text-sm">{t('drafts.change')}</button>
-          {!inShell && <button type="button" onClick={session.lock} className="min-h-11 rounded-lg border border-gray-300 px-3 py-2 text-sm">{t('drafts.handoff')}</button>}
-          <button type="button" onClick={() => downloadDraftSource(JSON.stringify(activeRef.current, null, 2))} className="min-h-11 px-3 py-2 text-sm text-red-700 underline">{t('drafts.downloadCurrent')}</button>
-        </div>
-      </div>
-
-    </> : <>
       {!context && <EmptyState message={{ key: 'imports.pickDate' }} />}
       {context && <DraftChooser context={context} preparer={preparer} createPayload={emptySheet} validate={isCashoutDraftSheet} onOpen={open} />}
       {legacy !== null && <div className="my-4 rounded-lg border border-amber-300 bg-amber-50 p-3 print:hidden">
@@ -231,15 +257,28 @@ function CashOutWorkspace({ token, onUnlock, onLocked }: { token: string; onUnlo
         {readUnassignedCashout(legacy) ? <button type="button" disabled={!context || !preparer.trim()} onClick={assignLegacy} className="my-2 min-h-11 rounded-lg border border-red-300 px-3 py-2 text-sm font-medium text-red-700 disabled:opacity-50">{t('cash.assignLegacy')}</button> : <p className="mt-2 text-sm text-red-700">{t('cash.legacyInvalid')}</p>}
         <button type="button" onClick={() => downloadDraftSource(legacy)} className="min-h-11 px-3 py-2 text-sm text-red-700 underline">{t('drafts.downloadSource')}</button>
       </div>}
-    </>}
-    </details>
-    {active && <CashOutSheet key={active.id} token={token} onLocked={onLocked} draft={active} persist={persist} />}
+    </div>}
+    {storageFailed && <p role="alert" className="my-3 text-sm text-red-700">{t('drafts.storageUnavailable')}</p>}
+    {active && <div className={`${kit.bar} print:hidden`} data-cash-bar>
+      <div>
+        <p className="font-medium">{t('drafts.active', { store: STORE_LABELS[store], date, preparer: active.preparer })}</p>
+        <p className="text-sm">{storageFailed ? `✕ ${t('common.unsaved')}` : lastSavedAt ? `✓ ${t('drafts.savedAt', { time: new Date(lastSavedAt).toLocaleTimeString() })}` : t('common.unsaved')}</p>
+      </div>
+      <div>
+        <Button onClick={() => close('draft')}>{t('drafts.change')}</Button>
+        {!inShell && <Button onClick={session.lock}>{t('drafts.handoff')}</Button>}
+        <Button variant="quiet" onClick={() => downloadDraftSource(JSON.stringify(activeRef.current, null, 2))}>{t('drafts.downloadCurrent')}</Button>
+      </div>
+    </div>}
+    {active && moved.length > 0 && <div role="status" data-cash-moved className="my-3 print:hidden">{moved.map(message => <p key={message.key}>{t(message.key, message.params)}</p>)}</div>}
+    {active && <CashOutSheet key={active.id} token={token} onLocked={onLocked} draft={active} persist={persist} onChangeDay={changeDay} onFind={onFind} onDone={() => close('saved')} />}
     {confirmation.dialog}
     </div>
   </div>
 }
 
-function CashOutSheet({ token, onLocked, draft, persist, readOnly = false }: { token: string; onLocked: () => void; draft: Draft<Sheet>; persist: (payload: Sheet) => boolean; readOnly?: boolean }) {
+function CashOutSheet({ token, onLocked, draft, persist, onChangeDay, onFind, onDone, readOnly = false }: {
+  onChangeDay?: (store: CashoutStore, date: string, keep: boolean) => void; onFind?: (store: CashoutStore, date: string) => void; token: string; onLocked: () => void; draft: Draft<Sheet>; persist: (payload: Sheet) => boolean; onDone?: () => void; readOnly?: boolean }) {
   const { t: tr } = useInternalLanguage()
   const [sheet, setSheetState] = useState<Sheet>(() => draft.payload)
   const latestSheet = useRef(sheet)
@@ -247,12 +286,14 @@ function CashOutSheet({ token, onLocked, draft, persist, readOnly = false }: { t
   const date = draft.context.businessDate! // Opened only from the exact cash-out day context above.
   const save = useCashSave(draft,latestSheet,token,onLocked,readOnly)
   const { state: saveState, status, busy } = save
+  const [review, setReview] = useState(false)
+  // What the store and date lines show. Nothing moves until a choice is made below them.
+  const [place, setPlace] = useState<{ store: CashoutStore; date: string }>({ store, date })
+  const placeChanged = place.store !== store || place.date !== date
+  const locked = readOnly || review
   const uniqueId = useId().replace(/:/g,'')
   const idPrefix = readOnly ? `saved-${uniqueId}-` : ''
   const [deviceSaved,setDeviceSaved] = useState(false)
-  const [activeCount, setActiveCount] = useState<{ shift: Shift; index: number; denomination: number } | null>(null)
-  const [activeDrawer, setActiveDrawer] = useState<{ shift: Shift; index: number } | null>({ shift: 'am', index: 0 })
-  const [keypadOpen, setKeypadOpen] = useState(false)
   useNavigationProtection({ scope: readOnly ? undefined : 'cash', dirty: !readOnly && saveState !== 'server', deviceSaved, busy: !readOnly && busy, checkpoint: () => readOnly || persist(latestSheet.current) })
   const confirmation = useConfirmation()
   // Fill from Toast (#181) keeps its own busy flag and message so it never mixes with Step 07's save state.
@@ -296,24 +337,16 @@ function CashOutSheet({ token, onLocked, draft, persist, readOnly = false }: { t
     }
   }
 
-  const focusEntry = (id: string) => {
-    const target = /^(am|pm)-(\d+)-/.exec(id)
-    if (target) setActiveDrawer({ shift: target[1] as Shift, index: Number(target[2]) })
-    requestAnimationFrame(() => focusField(id))
-  }
-  const chooseDrawer = (shift: Shift, index: number, focus = false) => {
-    setActiveDrawer({ shift, index }); setActiveCount(null); setKeypadOpen(false)
-    if (focus) requestAnimationFrame(() => focusField(`${shift}-${index}-name`))
-  }
-
-  const saveDay = () => {
+  /** Opens the read-only sheet, or goes to the first amount that can't be saved. */
+  const startReview = () => {
+    if (placeChanged) { focusField(businessDate(place.date) ? 'cash-move' : 'cash-date'); return }
     const sheet = latestSheet.current
     const invalid = (['am', 'pm'] as const).flatMap(shift => sheet[shift].flatMap((cashier, index) =>
       DENOMINATIONS.flatMap((d, denomination) => parseCountInput(countInput(cashier, denomination)) === null ? [`${shift}-${index}-${d}`]
         : parseDenominationAmount(amountInput(cashier, denomination), d) === null ? [`${shift}-${index}-${d}-amount`] : [])))
-    if (invalid.length) { setKeypadOpen(false); focusEntry(invalid[0]); return }
-    if (parseCashAmount(sheet.extraMoney ?? '') === null) { setKeypadOpen(false); focusField('extra-money'); return }
-    void save.save()
+    if (invalid.length) { requestAnimationFrame(() => focusField(invalid[0])); return }
+    if (parseCashAmount(sheet.extraMoney ?? '') === null) { focusField('extra-money'); return }
+    setReview(true)
   }
 
   const saveOnDevice = useCallback((payload: Sheet) => {
@@ -341,9 +374,12 @@ function CashOutSheet({ token, onLocked, draft, persist, readOnly = false }: { t
     setSheet(s => ({ ...s, [shift]: s[shift].map((cashier, index) => index === idx ? changeAmount(cashier, d, value) : cashier) }))
   }
 
+  const step = (shift: Shift, idx: number, d: number, by: 1 | -1, field: 'count' | 'amount') => {
+    setSheet(s => ({ ...s, [shift]: s[shift].map((cashier, index) => index === idx ? stepCount(cashier, d, by, field) ?? cashier : cashier) }))
+  }
+
   const removeCashier = async (shift: Shift, idx: number) => {
     if (await confirmation.ask({ key: 'cash.removeConfirm' }, true)) {
-      setKeypadOpen(false); setActiveCount(null); setActiveDrawer(null)
       setSheet(s => ({ ...s, [shift]: s[shift].filter((_, i) => i !== idx) }))
       requestAnimationFrame(() => focusField(`${shift}-add-cashier`))
     }
@@ -351,263 +387,136 @@ function CashOutSheet({ token, onLocked, draft, persist, readOnly = false }: { t
 
   const day = dayTotals(sheet.am, sheet.pm, sheet.zReport, sheet.extraMoney)
   const invalidExtraMoney = parseCashAmount(sheet.extraMoney ?? '') === null
-  const visibleDrawer = activeDrawer && sheet[activeDrawer.shift][activeDrawer.index] ? activeDrawer
-    : sheet.am.length ? { shift: 'am' as const, index: 0 } : sheet.pm.length ? { shift: 'pm' as const, index: 0 } : null
-  const selectedCashier = visibleDrawer ? sheet[visibleDrawer.shift][visibleDrawer.index] : null
-  const countCashier = activeCount ? sheet[activeCount.shift][activeCount.index] : null
-  const countFields = (['am','pm'] as const).flatMap(shift => sheet[shift].flatMap((_, index) => DENOMINATIONS.map((_, denomination) => ({ shift, index, denomination }))))
-  const selectedIndex = activeCount ? countFields.findIndex(field => field.shift === activeCount.shift && field.index === activeCount.index && field.denomination === activeCount.denomination) : -1
-  const selectCount = (field: { shift: Shift; index: number; denomination: number }) => { setActiveCount(field); setActiveDrawer(field) }
-  const closeKeypad = () => {
-    setKeypadOpen(false)
-    if (activeCount) requestAnimationFrame(() => focusField(`${activeCount.shift}-${activeCount.index}-${DENOMINATIONS[activeCount.denomination]}`))
-  }
   const invalidCounts = (['am','pm'] as const).some(shift => sheet[shift].some(c => DENOMINATIONS.some((d, i) => parseCountInput(countInput(c, i)) === null || parseDenominationAmount(amountInput(c, i), d) === null)))
 
-  useEffect(() => { if (!readOnly) document.querySelector<HTMLInputElement>('#cashout-editor input:not([disabled])')?.focus() }, [readOnly])
+  useEffect(() => { if (!readOnly) document.querySelector<HTMLInputElement>('#cashout-editor input[data-entry-field]')?.focus() }, [readOnly])
 
+  const turnIn = tr('cash.turnIn', { amount: formatCents(FLOAT_CENTS) })
   return (
-    <div id={readOnly ? `${idPrefix}sheet` : "cashout-editor"} data-cash-readonly={readOnly || undefined}>
-      {!readOnly && <div className={styles.heading}>
-        <h2>{tr('cash.focus.entry')}</h2>
-        <button type="button" data-toast-fill onClick={() => void fillFromToast()} disabled={busy || toastBusy || !date} className={styles.toastFill}>
-          <Icon name="cash" />{tr(toastBusy ? 'cash.toastFilling' : 'cash.toastFill')}
-        </button>
-        <details className={styles.tools} data-cash-tools>
-          <summary>{tr('cash.focus.tools')}</summary>
-          <div className={styles.toolActions}>
-            <button type="button" onClick={() => window.print()}><Icon name="print" />{tr('common.print')}</button>
-            <a href={`${(process.env.NEXT_PUBLIC_BASE_PATH ?? '').replace(/\/$/, '')}/internal/cash-history?store=${store}&date=${date}`}>{tr('cash.load')}</a>
-            <button type="button" onClick={async () => { if (await confirmation.ask({ key: 'cash.clearConfirm' }, true)) { setKeypadOpen(false); setActiveCount(null); setActiveDrawer(null); setSheet(emptySheet()) } }}><Icon name="close" />{tr('cash.clear')}</button>
-          </div>
-        </details>
-      </div>}
+    <div id={readOnly ? `${idPrefix}sheet` : 'cashout-editor'} data-cash-readonly={readOnly || undefined} data-cash-review={review || undefined}>
+      {!readOnly && <SheetHeading step={review ? 'review' : 'fill'}>
+        {!review && <Button icon="cash" data-toast-fill onClick={() => void fillFromToast()} disabled={busy || toastBusy || placeChanged}>{tr(toastBusy ? 'cash.toastFilling' : 'cash.toastFill')}</Button>}
+        <Button icon="print" disabled={placeChanged} onClick={() => window.print()}>{tr('common.print')}</Button>
+        {!review && <details className={styles.tools} data-cash-tools><summary>{tr('sheets.more')}</summary><div className={styles.toolActions}>
+          <a href={`${(process.env.NEXT_PUBLIC_BASE_PATH ?? '').replace(/\/$/, '')}/internal/cash-history?store=${store}&date=${date}`}>{tr('cash.load')}</a>
+          <button type="button" onClick={async () => { if (await confirmation.ask({ key: 'cash.clearConfirm' }, true)) { setSheet(emptySheet()) } }}><Icon name="close" />{tr('cash.clear')}</button>
+        </div></details>}
+      </SheetHeading>}
       {!readOnly && toastStatus && <p role="status" data-toast-status className="print:hidden">{tr(toastStatus.key, toastStatus.params)}</p>}
-      {!readOnly && <p className="print:hidden">{tr('cash.lookup.concurrent')}</p>}
-      <EntryWorkspace appearance="paper" helpMode="details" finishId="cashout-save" summary={!readOnly && <>
-        <div className={styles.finishRow} data-day-summary>
-          <div><span>{tr('cash.dayDeposit')}</span><strong><Money cents={day.deposit} /></strong></div>
-          <button id="cashout-save" type="button" onClick={saveDay} disabled={busy || !date} className={styles.save}><Icon name="check" />{tr('cash.save')}</button>
-        </div>
-        {selectedCashier && visibleDrawer && <div className={styles.summaryDrawer} data-drawer-summary>
-          <span>{tr('cash.countContext', { shift: visibleDrawer.shift.toUpperCase(), name: selectedCashier.name || tr('cash.cashierPlaceholder', { number: visibleDrawer.index + 1 }) })}</span>
-          <span>{tr('cash.drawer')} <Money cents={cashierTotals(selectedCashier).drawer} /></span>
-          <span>{tr('cash.turnIn', { amount: formatCents(FLOAT_CENTS) })} <Money cents={cashierTotals(selectedCashier).turnIn} /></span>
-        </div>}
-        <div className={styles.feedbackRow}>
-          <SaveFeedback appearance="paper" state={saveState} message={busy && saveState !== 'sending' ? { key: 'common.loading' } : status} />
-          <button type="button" disabled={!countFields.length} aria-expanded={keypadOpen}
-            onClick={() => { if (keypadOpen) closeKeypad(); else { if (!activeCount && visibleDrawer) selectCount({ ...visibleDrawer, denomination: 0 }); setKeypadOpen(true) } }}
-            className={styles.keypadButton}><Icon name="cash" />{tr('cash.keypad')}</button>
-        </div>
-        {keypadOpen && activeCount && countCashier && <CountKeypad
-          label={tr('cash.countFor', { amount: formatCents(DENOMINATIONS[activeCount.denomination]) })}
-          value={countInput(countCashier, activeCount.denomination)}
-          onChange={value => setCount(activeCount.shift, activeCount.index, activeCount.denomination, value)}
-          onPrevious={selectedIndex > 0 ? () => selectCount(countFields[selectedIndex - 1]) : null}
-          onNext={selectedIndex >= 0 && selectedIndex < countFields.length - 1 ? () => selectCount(countFields[selectedIndex + 1]) : null}
-          onClose={closeKeypad} />}
-      </>}>
-      {!readOnly && <div className={styles.drawerPicker} role="tablist" aria-label={tr('cash.focus.drawers')}>
-        {(['am', 'pm'] as const).map(shift => <div key={shift} className={styles.shiftChoices}>
-          <span>{shift.toUpperCase()}</span>
-          {sheet[shift].map((cashier, index) => <button key={index} type="button" role="tab"
-            id={`select-${shift}-${index}`} data-drawer-select={`${shift}-${index}`} aria-controls={`cash-drawer-${shift}-${index}`}
-            aria-selected={visibleDrawer?.shift === shift && visibleDrawer.index === index}
-            tabIndex={visibleDrawer?.shift === shift && visibleDrawer.index === index ? 0 : -1}
-            onKeyDown={event => {
-              const drawers = (['am', 'pm'] as const).flatMap(s => sheet[s].map((_, i) => ({ shift: s, index: i })))
-              const at = drawers.findIndex(d => d.shift === shift && d.index === index)
-              const next = event.key === 'ArrowRight' ? (at + 1) % drawers.length : event.key === 'ArrowLeft' ? (at + drawers.length - 1) % drawers.length : event.key === 'Home' ? 0 : event.key === 'End' ? drawers.length - 1 : null
-              if (next === null) return
-              event.preventDefault(); chooseDrawer(drawers[next].shift, drawers[next].index)
-              requestAnimationFrame(() => focusField(`select-${drawers[next].shift}-${drawers[next].index}`))
-            }}
-            onClick={() => chooseDrawer(shift, index)}>{shift.toUpperCase()} · {cashier.name || tr('cash.cashierPlaceholder', { number: index + 1 })}</button>)}
-          <button id={`${shift}-add-cashier`} type="button" onClick={() => { const index = sheet[shift].length; setSheet(s => ({ ...s, [shift]: [...s[shift], newCashier()] })); chooseDrawer(shift, index, true) }} aria-label={tr('cash.focus.addDrawer', { shift: shift.toUpperCase() })}>{tr('cash.addCashier')}</button>
-        </div>)}
-      </div>}
-      {!readOnly && <><p id="cash-count-help" className={styles.countHelp}>{tr('cash.focus.alternatives')}</p>
-      <details className={styles.help}><summary>{tr('cash.focus.help')}</summary><p>{tr('cash.countHelp')}</p></details></>}
+      {!readOnly && !review && <div className="mb-4"><SaveFeedback appearance="paper" state={saveState} message={status} /></div>}
       {invalidCounts && <p role="alert" className="mb-4 text-sm font-medium text-red-700"><Icon name="warning" />{tr('cash.fixCounts')}</p>}
-      {(['am', 'pm'] as const).map(shift => {
-        const totals = shiftTotals(sheet[shift])
-        return (
-          <section key={shift} className={styles.shiftSection}>
-            <h2 className={styles.printOnly}>{tr('cash.shift', { shift: shift.toUpperCase() })}</h2>
-            <div className={styles.drawerGrid}>
-              {sheet[shift].map((c, idx) => {
-                const t = cashierTotals(c)
-                const id = `${idPrefix}${shift}-${idx}`
-                return (
-                  <div key={idx} id={`cash-drawer-${id}`} data-inactive={!readOnly && (visibleDrawer?.shift !== shift || visibleDrawer.index !== idx) ? true : undefined} data-active-drawer={visibleDrawer?.shift === shift && visibleDrawer.index === idx ? id : undefined} data-cashier-card={id} role={readOnly ? undefined : "tabpanel"} aria-labelledby={readOnly ? undefined : `select-${id}`} aria-label={tr('cash.countContext', { shift: shift.toUpperCase(), name: c.name || tr('cash.cashierPlaceholder', { number: idx + 1 }) })} onFocusCapture={event => {
-                    setActiveDrawer({ shift, index: idx })
-                    if (event.target instanceof HTMLInputElement && !event.target.hasAttribute('data-count-input')) { setActiveCount(null); setKeypadOpen(false) }
-                  }} className={styles.drawer}>
-                    <div className="flex gap-2 mb-3">
-                      <input readOnly={readOnly}
-                        data-entry-field
-                        id={`${id}-name`}
-                        aria-label={tr('cash.cashierName')}
-                        placeholder={tr('cash.cashierPlaceholder', { number: idx + 1 })}
-                        value={c.name}
-                        onChange={e => updateCashier(shift, idx, { name: e.target.value })}
-                        className={inputClass}
-                      />
-                      {!readOnly && <button
-                        onClick={() => removeCashier(shift, idx)}
-                        aria-label={tr('cash.removeCashier')}
-                        className="min-h-11 min-w-11 px-3 text-gray-400 hover:text-red-600 print:hidden"
-                      >
-                        <Icon name="close" />
-                      </button>}
-                    </div>
-
-                    <div className="mb-3 border-b border-gray-200 pb-2 print:hidden">
-                      {!readOnly && <p className="text-xs text-gray-600">{tr('cash.countProgress', { number: c.countInputs?.filter(value => typeof value === 'string' && value !== '' && parseCountInput(value) !== null).length ?? 0, total: DENOMINATIONS.length })}</p>}
-                      {(!c.countInputs || c.countInputs.some(value => value === null)) && <p className="mt-1 text-xs text-amber-900">{tr(readOnly ? 'cash.lookup.unknownCounts' : 'cash.legacyCountState')}</p>}
-                    </div>
-
-                    <table className="w-full table-fixed text-sm mb-3">
-                      <thead>
-                        <tr className="text-left text-xs text-gray-600">
-                          <th scope="col" className="pb-1 pr-2 font-medium">{tr('cash.denomination')}</th>
-                          <th scope="col" className="pb-1 pr-2 text-right font-medium">{tr('cash.count')}</th>
-                          <th scope="col" className="pb-1 text-right font-medium">{tr('cash.amount')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {DENOMINATIONS.map((d, di) => {
-                          const value = countInput(c, di)
-                          const invalid = parseCountInput(value) === null
-                          const amount = amountInput(c, di)
-                          const invalidAmount = parseDenominationAmount(amount, d) === null
-                          return (
-                          <tr key={d}>
-                            <td className="py-0.5 pr-2 text-gray-700 w-16">
-                              <label htmlFor={`${id}-${d}`}>{formatCents(d)}</label>
-                            </td>
-                            <td data-entry-label={tr('cash.count')} className="py-0.5 pr-2">
-                              <input readOnly={readOnly}
-                                data-entry-field
-                                data-count-input
-                                id={`${id}-${d}`}
-                                aria-label={tr('cash.countFor', { amount: formatCents(d) })}
-                                type="text"
-                                inputMode={keypadOpen ? 'none' : 'numeric'}
-                                enterKeyHint="next"
-                                autoComplete="off"
-                                spellCheck={false}
-                                aria-invalid={invalid || undefined}
-                                aria-describedby={`${readOnly ? '' : 'cash-count-help'}${invalid ? ` ${id}-${d}-error` : ''}`}
-                                value={value}
-                                placeholder="—"
-                                onFocus={() => selectCount({ shift, index: idx, denomination: di })}
-                                onChange={e => setCount(shift, idx, di, e.target.value)}
-                                className="min-h-11 w-full min-w-0 border border-gray-300 rounded px-2 py-1 text-base text-right focus:outline-none focus:ring-2 focus:ring-red-500 print:min-h-0 print:text-sm"
-                              />
-                              {invalid && <p id={`${id}-${d}-error`} className="mt-1 text-xs text-red-700"><Icon name="warning" />{tr('cash.invalidCount')}</p>}
-                            </td>
-                            <td data-entry-label={tr('cash.amount')} className="py-0.5 text-right w-28">
-                              <input readOnly={readOnly}
-                                data-entry-field
-                                id={`${id}-${d}-amount`}
-                                aria-label={tr('cash.amountFor', { amount: formatCents(d) })}
-                                type="text"
-                                inputMode="decimal"
-                                enterKeyHint="next"
-                                autoComplete="off"
-                                spellCheck={false}
-                                aria-invalid={invalidAmount || undefined}
-                                aria-describedby={`${readOnly ? '' : 'cash-count-help'}${invalidAmount ? ` ${id}-${d}-amount-error` : ''}`}
-                                value={amount}
-                                placeholder={readOnly ? "—" : "0.00"}
-                                onChange={e => setAmount(shift, idx, di, e.target.value)}
-                                className="min-h-11 w-full min-w-0 border border-gray-300 rounded px-2 py-1 text-base text-right focus:outline-none focus:ring-2 focus:ring-red-500 print:hidden"
-                              />
-                              {invalidAmount && <p id={`${id}-${d}-amount-error`} className="mt-1 text-xs text-red-700 print:hidden"><Icon name="warning" />{tr('cash.invalidAmount', { amount: formatCents(d) })}</p>}
-                              <span className="hidden print:inline">{formatCents(d * c.counts[di])}</span>
-                            </td>
-                          </tr>
-                        )})}
-                      </tbody>
-                    </table>
-
-                    <label htmlFor={`${id}-toast`} className="block text-sm font-medium text-gray-700 mb-1">
-                      {tr('cash.toast')}
-                    </label>
-                    <input readOnly={readOnly}
-                      data-entry-field
-                      id={`${id}-toast`}
-                      type="number"
-                      inputMode="decimal"
-                      step="0.01"
-                      value={c.toast}
-                      placeholder={readOnly ? "—" : "0.00"}
-                      onChange={e => updateCashier(shift, idx, { toast: e.target.value })}
-                      className={`${inputClass} mb-3`}
-                    />
-
-                    <div className="border-t border-gray-200 pt-2">
-                      <Row label={tr('cash.drawer')}><Money cents={t.drawer} /></Row>
-                      <Row label={tr('cash.turnIn', { amount: formatCents(FLOAT_CENTS) })}><Money cents={t.turnIn} /></Row>
-                      <Row label={tr('cash.overShort')}><Money cents={t.overShort} signed /></Row>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-
-            <div className={styles.printOnly}>
-              <Row label={tr('cash.shiftDeposit', { shift: shift.toUpperCase() })}><Money cents={totals.deposit} /></Row>
-              <Row label={tr('cash.shiftOverShort', { shift: shift.toUpperCase() })}><Money cents={totals.overShort} signed /></Row>
-            </div>
+      <EntryWorkspace appearance="paper" helpMode="details" finishId="cashout-review" summary={!locked && <>
+        <div className={kit.runningTotal} data-day-summary>
+          <span>{tr('cash.dayDeposit')} <strong><Money cents={day.deposit} /></strong></span>
+        </div>
+      </>}>
+      {!locked && <p id="cash-count-help" className="my-3 print:hidden">{tr('cash.focus.alternatives')}</p>}
+      <Paper emphasis={readOnly ? 'supporting' : 'active'}><PaperSheet title={tr('sheets.cash.title')}>
+        <div className={kit.visit}>
+          {locked ? <SheetRow><SheetLine label={tr('sheets.paper.store')}><StoreMark store={store} /></SheetLine><SheetLine label={tr('sheets.paper.date')}>{paperDate(date)}</SheetLine></SheetRow>
+            : <SheetRow>
+              <SheetLine label={tr('sheets.paper.store')} id="cash-store"><select id="cash-store" disabled={busy || toastBusy} value={place.store} onChange={event => setPlace({ ...place, store: event.target.value as CashoutStore })}>
+                {CASHOUT_STORES.map(value => <option key={value} value={value}>{STORE_LABELS[value]}</option>)}</select></SheetLine>
+              <SheetLine label={tr('sheets.paper.date')} id="cash-date"><input id="cash-date" type="date" disabled={busy || toastBusy} aria-invalid={!businessDate(place.date) || undefined} aria-describedby={placeChanged ? 'cash-move-note' : undefined}
+                value={place.date} onChange={event => setPlace({ ...place, date: event.target.value })}/></SheetLine>
+            </SheetRow>}
+          {!locked && placeChanged && <MoveChoice from={`${store} · ${paperDate(date)}`} to={businessDate(place.date) ? `${place.store} · ${paperDate(place.date)}` : null}
+            blank={canonicalJson(sheet) === canonicalJson(emptySheet())} disabled={busy || toastBusy} onCancel={() => setPlace({ store, date })}
+            onMove={keep => onChangeDay?.(place.store, place.date, keep)} onFind={() => { setPlace({ store, date }); onFind?.(place.store, place.date) }}/>}
+          {draft.preparer && <SheetRow><SheetLine label={tr('sheets.paper.name')}>{draft.preparer}</SheetLine></SheetRow>}
+        </div>
+        <div className={kit.shifts}>{(['am', 'pm'] as const).map(shift => {
+          const totals = shiftTotals(sheet[shift]), name = shift.toUpperCase()
+          return <section key={shift} className={kit.shift} data-shift={shift}>
+            <h4>{tr('cash.shift', { shift: name })}</h4>
+            {sheet[shift].map((c, idx) => {
+              const t = cashierTotals(c), id = `${idPrefix}${shift}-${idx}`, shown = c.name || tr('cash.cashierPlaceholder', { number: idx + 1 })
+              return <div key={idx} id={`cash-drawer-${id}`} data-cashier-card={id} role="group" aria-label={tr('cash.countContext', { shift: name, name: shown })} className={kit.drawer}>
+                <div className={kit.drawerName}>
+                  <SheetLine label={tr('sheets.cash.cashier')} id={locked ? undefined : `${id}-name`}>
+                    {locked ? shown : <><input data-entry-field id={`${id}-name`} aria-label={tr('cash.cashierName')} placeholder={tr('cash.cashierPlaceholder', { number: idx + 1 })} value={c.name} onChange={e => updateCashier(shift, idx, { name: e.target.value })} /><span aria-hidden="true" className={kit.printName}>{shown}</span></>}
+                  </SheetLine>
+                  {!locked && <button type="button" onClick={() => removeCashier(shift, idx)} aria-label={tr('cash.removeCashier')} className="min-h-11 min-w-11 print:hidden"><Icon name="close" /></button>}
+                </div>
+                {(!c.countInputs || c.countInputs.some(value => value === null)) && <p className="mb-2 text-xs text-amber-900 print:hidden">{tr(readOnly ? 'cash.lookup.unknownCounts' : 'cash.legacyCountState')}</p>}
+                <div className={kit.counts}><table className={`${kit.ruled} ${kit.drawerTable} ${locked ? '' : kit.entryTable}`}>
+                  <thead><tr><th scope="col">{tr('sheets.cash.item')}</th><th scope="col" className={kit.number}>{tr('cash.count')}</th><th scope="col" className={kit.number}>{tr('cash.amount')}</th></tr></thead>
+                  <tbody>{DENOMINATIONS.map((d, di) => {
+                    const value = countInput(c, di), amount = amountInput(c, di)
+                    const invalid = parseCountInput(value) === null, invalidAmount = parseDenominationAmount(amount, d) === null
+                    if (locked) return <tr key={d}><th scope="row">{formatCents(d)}</th><td id={`${id}-${d}`} className={kit.number}>{value || '—'}</td><td id={`${id}-${d}-amount`} className={kit.number}>{amount || '—'}</td></tr>
+                    const shared = { 'data-entry-field': true, type: 'text', enterKeyHint: 'next', autoComplete: 'off', spellCheck: false } as const
+                    return <tr key={d}>
+                      <th scope="row"><label htmlFor={`${id}-${d}`}>{formatCents(d)}</label></th>
+                      <td className={kit.entry}>
+                        <Steps cashier={c} index={di} field="count" onStep={by => step(shift, idx, di, by, 'count')}>
+                          <input {...shared} data-count-input id={`${id}-${d}`} aria-label={tr('cash.countFor', { amount: formatCents(d) })} inputMode="numeric"
+                            aria-invalid={invalid || undefined} aria-describedby={`cash-count-help${invalid ? ` ${id}-${d}-error` : ''}`} value={value}
+                            onChange={e => setCount(shift, idx, di, e.target.value)} />
+                        </Steps>
+                        {invalid && <p id={`${id}-${d}-error`}><Icon name="warning" />{tr('cash.invalidCount')}</p>}
+                      </td>
+                      <td className={kit.entry}>
+                        <Steps cashier={c} index={di} field="amount" onStep={by => step(shift, idx, di, by, 'amount')}>
+                          <input {...shared} id={`${id}-${d}-amount`} aria-label={tr('cash.amountFor', { amount: formatCents(d) })} inputMode="decimal"
+                            aria-invalid={invalidAmount || undefined} aria-describedby={`cash-count-help${invalidAmount ? ` ${id}-${d}-amount-error` : ''}`} value={amount}
+                            onChange={e => setAmount(shift, idx, di, e.target.value)} />
+                        </Steps>
+                        {invalidAmount && <p id={`${id}-${d}-amount-error`}><Icon name="warning" />{tr('cash.invalidAmount', { amount: formatCents(d) })}</p>}
+                      </td>
+                    </tr>
+                  })}</tbody>
+                  <tbody data-drawer-totals>
+                    <tr className={kit.strong}><th scope="row" colSpan={2}>{tr('cash.drawer')}</th><td className={kit.number}><Money cents={t.drawer} /></td></tr>
+                    <tr><th scope="row" colSpan={2}>{turnIn}</th><td className={kit.number}><Money cents={t.turnIn} /></td></tr>
+                    <tr><th scope="row" colSpan={2}>{locked ? tr('cash.toast') : <label htmlFor={`${id}-toast`}>{tr('cash.toast')}</label>}</th>
+                      {locked ? <td id={`${id}-toast`} className={kit.number}>{c.toast || '—'}</td>
+                        : <td className={kit.entry}><input data-entry-field id={`${id}-toast`} type="number" inputMode="decimal" step="0.01" value={c.toast} onChange={e => updateCashier(shift, idx, { toast: e.target.value })} /></td>}</tr>
+                    <tr><th scope="row" colSpan={2}>{tr('cash.overShort')}</th><SignedCell cents={t.overShort} /></tr>
+                  </tbody>
+                </table></div>
+              </div>
+            })}
+            <p className="mt-3 flex justify-between gap-3 font-bold"><span>{tr('cash.shiftDeposit', { shift: name })}</span><Money cents={totals.deposit} /></p>
+            {!locked && <Button icon="plus" id={`${shift}-add-cashier`} className="mt-3 print:hidden" aria-label={tr('cash.focus.addDrawer', { shift: name })}
+              onClick={() => { const index = sheet[shift].length; setSheet(s => ({ ...s, [shift]: [...s[shift], newCashier()] })); requestAnimationFrame(() => focusField(`${shift}-${index}-name`)) }}>{tr('cash.focus.addDrawer', { shift: name })}</Button>}
           </section>
-        )
-      })}
-
-      <section className={styles.daySummary} data-cash-day-fields>
-        <h2 className="text-xl font-semibold text-gray-900 mb-3">{tr('cash.dayTotal')}</h2>
-        <Row label={tr('cash.actualDeposit')}><Money cents={day.deposit} /></Row>
-        <Row label={tr('cash.cashierDifference')}><Money cents={day.overShort} signed /></Row>
-        <label htmlFor={`${idPrefix}z-report`} className="block text-sm font-medium text-gray-700 mt-3 mb-1">
-          {tr('cash.zExpected')}
-        </label>
-        <input readOnly={readOnly}
-          data-entry-field
-          id={`${idPrefix}z-report`}
-          type="number"
-          inputMode="decimal"
-          step="0.01"
-          value={sheet.zReport}
-          placeholder={readOnly ? "—" : "0.00"}
-          onChange={e => setSheet(s => ({ ...s, zReport: e.target.value }))}
-          className={`${inputClass} mb-3`}
-        />
-        <label htmlFor={`${idPrefix}extra-money`} className="block text-sm font-medium text-gray-700 mb-1">
-          {tr('cash.extraMoney')}
-        </label>
-        <input readOnly={readOnly}
-          data-entry-field
-          id={`${idPrefix}extra-money`}
-          type="text"
-          inputMode="decimal"
-          autoComplete="off"
-          value={sheet.extraMoney ?? ''}
-          placeholder={readOnly ? "—" : "0.00"}
-          aria-invalid={invalidExtraMoney || undefined}
-          aria-describedby={`${idPrefix}extra-money-help${invalidExtraMoney ? ` ${idPrefix}extra-money-error` : ''}`}
-          onChange={e => setSheet(s => ({ ...s, extraMoney: e.target.value }))}
-          className={inputClass}
-        />
-        <p id={`${idPrefix}extra-money-help`} className="mt-1 mb-3 text-xs text-gray-600">{tr('cash.extraMoneyHelp')}</p>
-        {invalidExtraMoney && <p id="extra-money-error" role="alert" className="mb-3 text-sm text-red-700">{tr('cash.invalidExtraMoney')}</p>}
-        <Row label={tr('cash.zDifference')}><Money cents={day.zOverShort} signed /></Row>
-      </section>
+        })}</div>
+        <section className={kit.difference} data-cash-day-fields>
+          <h4>{tr('sheets.cash.difference')}</h4>
+          <table className={kit.ruled}><tbody>
+            <tr><th scope="row">{tr('sheets.cash.over', { shift: 'AM' })}</th><SignedCell cents={day.amOverShort} /></tr>
+            <tr><th scope="row">{tr('sheets.cash.over', { shift: 'PM' })}</th><SignedCell cents={day.pmOverShort} /></tr>
+            <tr className={kit.strong}><th scope="row">{tr('sheets.cash.totalOver')}</th><SignedCell cents={day.overShort} /></tr>
+            <tr><th scope="row">{locked ? tr('cash.extraMoney') : <label htmlFor={`${idPrefix}extra-money`}>{tr('cash.extraMoney')}</label>}</th>
+              {locked ? <td className={kit.number}>{sheet.extraMoney || '—'}</td> : <td className={kit.entry}>
+                <input data-entry-field id={`${idPrefix}extra-money`} type="text" inputMode="decimal" autoComplete="off" value={sheet.extraMoney ?? ''}
+                  aria-invalid={invalidExtraMoney || undefined} aria-describedby={`${idPrefix}extra-money-help${invalidExtraMoney ? ` ${idPrefix}extra-money-error` : ''}`}
+                  onChange={e => setSheet(s => ({ ...s, extraMoney: e.target.value }))} />
+                {invalidExtraMoney && <p id={`${idPrefix}extra-money-error`} role="alert">{tr('cash.invalidExtraMoney')}</p>}
+              </td>}</tr>
+            <tr className={kit.strong}><th scope="row">{tr('sheets.cash.actual')}</th><td className={kit.number}><Money cents={day.deposit} /></td></tr>
+            <tr><th scope="row">{locked ? tr('sheets.cash.expected') : <label htmlFor={`${idPrefix}z-report`}>{tr('sheets.cash.expected')}</label>}</th>
+              {locked ? <td className={kit.number}>{sheet.zReport || '—'}</td> : <td className={kit.entry}>
+                <input data-entry-field id={`${idPrefix}z-report`} type="number" inputMode="decimal" step="0.01" value={sheet.zReport} onChange={e => setSheet(s => ({ ...s, zReport: e.target.value }))} /></td>}</tr>
+            <tr className={kit.strong}><th scope="row">{tr('sheets.cash.gap')}</th><SignedCell cents={day.zOverShort} /></tr>
+          </tbody></table>
+          {!locked && <p id={`${idPrefix}extra-money-help`} className="mt-2 text-sm print:hidden">{tr('cash.extraMoneyHelp')}</p>}
+        </section>
+      </PaperSheet></Paper>
       </EntryWorkspace>
 
       {confirmation.dialog}
       {!readOnly && <>
+        {review && <div className="mt-4 print:hidden"><p className="mb-3">{tr('cash.lookup.concurrent')}</p>
+          <SaveFeedback appearance="paper" state={saveState} message={busy && saveState !== 'sending' ? { key: 'common.loading' } : status} /></div>}
+        <div className="my-5 flex flex-wrap gap-3 print:hidden">
+          {review ? <>
+            <Button disabled={busy} onClick={() => setReview(false)}>{tr('sheets.edit')}</Button>
+            <Button id="cashout-save" variant={saveState === 'server' ? undefined : 'primary'} icon="check" onClick={() => void save.save()} disabled={busy || !date}>{tr('cash.save')}</Button>
+            {saveState === 'server' && <Button variant="primary" data-sheet-done disabled={busy} onClick={onDone}>{tr('sheets.seeSaved')}</Button>}
+          </> : <Button id="cashout-review" variant="primary" disabled={busy} onClick={startReview}>{tr('sheets.review')}</Button>}
+        </div>
         {save.dialog}
         {save.recoveryIssue && <div role="alert" className="my-4 print:hidden"><p>{tr('cash.lookup.recoveryBlocked')}</p>
           {save.recoveryRaw !== null && <button type="button" className="min-h-11 underline" onClick={() => downloadDraftSource(save.recoveryRaw!)}>{tr('drafts.downloadSource')}</button>}
@@ -633,8 +542,24 @@ export function SavedCashDetail({ record, sheet = record?.sheet, store = record?
   return <section className={`${internalThemeClassName} ${styles.workspace}`} data-saved-cash-detail>
     <h2>{store} · {date}</h2>
     {record && <p className="print:hidden">{t('cash.lookup.readOnly')}</p>}
-    {record && <p>{t('cash.lookup.savedAt', { time: record.updatedAt })}</p>}
+    {record && <p className="mb-4">{t('cash.lookup.savedAt', { time: new Date(record.updatedAt).toLocaleString() })}</p>}
     <CashOutSheet key={record?.fingerprint ?? JSON.stringify(sheet)} token="" onLocked={() => {}} draft={draft} persist={() => true} readOnly />
     {record && <p>{t('cash.lookup.storedTotals', { deposit: formatCents(record.totals.deposit), difference: record.totals.overShort === null ? '—' : formatCents(record.totals.overShort), z: record.totals.zOverShort === null ? '—' : formatCents(record.totals.zOverShort) })}</p>}
   </section>
+}
+
+/** Shown once the store or date lines differ from the count's own, so a half-typed date never moves anything. */
+function MoveChoice({ from, to, blank, disabled, onMove, onFind, onCancel }: {
+  from: string; to: string | null; blank: boolean; disabled: boolean; onMove: (keep: boolean) => void; onFind: () => void; onCancel: () => void
+}) {
+  const { t } = useInternalLanguage()
+  return <div data-cash-move className={`${kit.move} print:hidden`}>
+    <p id="cash-move-note" role="status"><strong>{t('sheets.cash.notMoved', { from })}</strong> {t(to ? 'sheets.cash.moveHelp' : 'imports.pickDate', { from, to: to ?? '' })}</p>
+    <div>
+      {to && <><Button id="cash-move" variant="primary" disabled={disabled} onClick={() => onMove(true)}>{t(blank ? 'sheets.cash.change' : 'sheets.cash.move', { to })}</Button>
+        {!blank && <Button data-move="blank" disabled={disabled} onClick={() => onMove(false)}>{t('sheets.cash.blank', { to })}</Button>}
+        <Button data-move="find" onClick={onFind}>{t('sheets.cash.find')}</Button></>}
+      <Button data-move="cancel" variant="quiet" onClick={onCancel}>{t('sheets.cash.stay', { from })}</Button>
+    </div>
+  </div>
 }

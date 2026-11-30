@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
+import cash_sheet_steps as steps
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('base')
@@ -110,7 +111,7 @@ with sync_playwright() as p:
         expect(nav(page, 'inventory')).to_have_attribute('aria-current', 'page')
         # Replacement tabs must retain Inventory as the previous history entry.
         nav(page, 'cash').click()
-        page.get_by_role('tab', name='Employee hours', exact=True).click()
+        steps.start(page, 'hours', 'Back fixture', 'CR3', '2026-10-01', '2026-10-31')
         expect(back(page)).to_have_attribute('href', args.base + '/internal/inventory')
         back(page).click()
         expect(nav(page, 'inventory')).to_have_attribute('aria-current', 'page')
@@ -148,7 +149,7 @@ with sync_playwright() as p:
     ready(page)
     page.goto(args.base + '/internal/bookkeeping#hours', referer=args.base + '/menu')
     ready(page)
-    page.locator('#hc-preparer:visible').fill('Retain my unfinished import')
+    steps.fill_start(page, 'Retain my unfinished import', 'CR3', '2026-10-01', '2026-10-31')
     back(page).click()
     dialog = page.get_by_role('dialog')
     expect(dialog).to_be_visible()

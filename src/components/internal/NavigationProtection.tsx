@@ -11,7 +11,7 @@ import { useInternalLanguage } from './InternalLanguage'
 import type { Message } from '@/lib/internal-tools/i18n'
 
 import { checkpointWork, type Work } from '@/lib/internal-tools/work-transitions'
-const Transitions = createContext({ handoff: async (_done: () => void) => {}, change: async (_done: () => void) => {}, changeScoped: async (_scope: string, _done: () => boolean, _message: Message): Promise<boolean> => false })
+const Transitions = createContext({ handoff: async (_done: () => void) => {}, change: async (_done: () => void, _message?: Message) => {}, changeScoped: async (_scope: string, _done: () => boolean, _message: Message): Promise<boolean> => false })
 export function useWorkTransitions() { return useContext(Transitions) }
 const Context = createContext<(id: string, read: () => Work) => () => void>(() => () => {})
 export function useNavigationProtection(work: Work) {
@@ -43,14 +43,14 @@ export default function NavigationProtection({ children }: { children: React.Rea
       setBlocked(false); done()
     } finally { running.current = false }
   }, [])
-  const change = useCallback(async (done: () => void) => {
+  const change = useCallback(async (done: () => void, message: Message = { key: 'session.changeContext' }) => {
     if (running.current) return
     running.current = true
     try {
       const generation = managerSession.getSnapshot().generation
       let entries = [...work.current.values()].map(read => read()).filter(entry => entry.active !== false)
       if (entries.some(entry => entry.busy)) { setBlocked(true); return }
-      if (entries.some(entry => entry.dirty) && !await confirmation.ask({ key: 'session.changeContext' }, true)) return
+      if (entries.some(entry => entry.dirty) && !await confirmation.ask(message, true)) return
       if (generation !== managerSession.getSnapshot().generation) return
       entries = [...work.current.values()].map(read => read()).filter(entry => entry.active !== false)
       if (!checkpointWork(entries)) { setBlocked(true); return }
