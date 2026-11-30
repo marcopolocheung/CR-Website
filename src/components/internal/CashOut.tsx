@@ -140,7 +140,9 @@ function CashOutWorkspace({ token, onUnlock, onLocked }: { token: string; onUnlo
   const persist = useCallback((payload: Sheet): boolean => {
     const current = activeRef.current
     if (!current) return false
-    const draft = { ...current, updatedAt: new Date().toISOString(), payload }
+    // A device clock moved back must not make the copy look older than the draft, which would refuse every save.
+    const now = new Date().toISOString()
+    const draft = { ...current, updatedAt: now < current.createdAt ? current.createdAt : now, payload }
     activeRef.current = draft
     setActive(draft)
     try {

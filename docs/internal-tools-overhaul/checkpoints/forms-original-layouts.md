@@ -10,7 +10,7 @@ The owner reviewed both changes on the test page and asked for a pull request ("
 - **Extra details:** complaint `resolution` and pay raise `payBasis` and `reason` aren't on the originals. The owner kept them, so they appear below the form and print. Printouts of the four digital types also show store, form date and preparer.
 - **Not typed in:** the pay raise SSN (never stored) and the injury "Others" blank (no stored field).
 - **Where (injury):** the three lines share one stored answer. Typing on a line ticks its box, and changing the box keeps the text. If no box is ticked, the text shows beside "Location of Incidence:".
-- **Clock fix:** form drafts stopped saving if the device clock moved back to before the draft was created. This could also lose the already-saved marker that guards against saving twice. `updatedAt` is now never earlier than `createdAt`. A simulated clock change reproduced the failure on this branch before the fix; main has the same save line. `CashOut.tsx` uses a similar pattern and probably has the bug, but it hasn't been tested or changed.
+- **Clock fix:** form drafts stopped saving if the device clock moved back to before the draft was created. This could also lose the already-saved marker that guards against saving twice. `updatedAt` is now never earlier than `createdAt`. A simulated clock change reproduced the failure on this branch before the fix; main has the same save line. Cash counts had the same bug. It was reproduced later and is fixed separately: see [the cash clock checkpoint](cash-clock-fix.md).
 
 ## Wording to confirm
 
