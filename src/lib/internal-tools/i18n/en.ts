@@ -2,6 +2,7 @@ import { schedulerScreenEnglish } from './scheduler-screen'
 import { scheduleShellEnglish } from './schedule-shell'
 import { formsEnglish } from './forms-entry'
 import { formsDraftEnglish } from './forms-drafts'
+import { formsPaperEnglish } from './forms-paper'
 import { formsWorkspaceEnglish } from './forms-workspace'
 import { planningEnglish } from './planning'
 import { hoursEnglish } from './special-hours'
@@ -20,7 +21,7 @@ const en = {
   ...filesEnglish,
   ...formsEnglish,
   ...formsDraftEnglish,
-  ...formsWorkspaceEnglish,
+  ...formsPaperEnglish, ...formsWorkspaceEnglish,
   "inventoryViews.unknownIds": "Unknown / removed IDs",
   "inventoryViews.workingCatalog": "Labels: working count’s captured catalog, revision {revision}. Earlier server catalog versions are unavailable; columns join by item ID.",
   "inventoryViews.unavailableLabels": "The current shared catalog could not be loaded. Saved fields are shown by raw item ID unless a matching-date device catalog is available.",
@@ -862,10 +863,6 @@ const en = {
   "forms.deleteNamed": "Delete {type} for {employee}, {date}",
   "forms.deleteTitle": "Delete saved form?",
   "forms.deleteDescription": "This permanently deletes the saved form and removes it from all saved-form lists. This cannot be undone. Device drafts and downloaded or printed copies are separate.",
-  "formDrafts.injury-reportTitle": "New injury report: choose the store, date and your name",
-  "formDrafts.customer-complaintTitle": "New customer complaint: choose the store, date and your name",
-  "formDrafts.payroll-change-requestTitle": "New payroll change request: choose the store, date and your name",
-  "formDrafts.pay-rate-increaseTitle": "New pay rate increase application: choose the store, date and your name",
   "forms.search": "Search person, label, preparer, store or date",
   "forms.type": "Form type",
   "forms.allTypes": "All forms",
@@ -891,8 +888,6 @@ const en = {
   "forms.colDetails": "Label or preparer",
   "forms.colActions": "Actions",
   "forms.retry": "Try again",
-  "formDrafts.writeUpTitle": "New write-up: choose the store, date and your name",
-  "formDrafts.intro": "Your work saves on this device as you type, so a reload or closed tab does not lose it. It is only on the server after you press Save.",
   "formDrafts.saved": "Saved to the server. This copy stays on the device for reference.",
   "formDrafts.alreadySaved": "This draft was already saved as a write-up. Saving again creates a second, separate write-up.",
   "formDrafts.saveAnother": "Edit as a new write-up",

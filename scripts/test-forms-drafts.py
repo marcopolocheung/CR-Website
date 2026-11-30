@@ -51,10 +51,14 @@ with sync_playwright() as p:
         return page.evaluate(f'Object.entries(localStorage).filter(([k]) => k.startsWith("{PREFIX}")).map(([key, raw]) => ({{ key, raw }}))')
     def choose(store, date, preparer):
         page.get_by_role('button', name='New form', exact=True).click();page.locator('[data-forms-new-type=write-up]').click()
-        if page.get_by_role('dialog').is_visible(): page.get_by_role('dialog').locator('button').last.click()
         page.locator('#form-draft-store').select_option(store)
         page.locator('#form-draft-date').fill(date)
         page.locator('#form-draft-preparer').fill(preparer)
+    def resume(target, source, preparer):
+        source.get_by_role('button', name='Resume as a copy', exact=True).click()
+        target.locator('#forms-resume-preparer').fill(preparer)
+        target.get_by_role('dialog').get_by_role('button', name='Resume as a copy', exact=True).click()
+    rows = lambda target: target.locator('[data-forms-library=saved] tbody tr[data-form-status=draft]')
     employee = lambda: page.locator('[data-form-editor] #form-field-employee')
     incident = lambda: page.locator('[data-form-editor] #form-field-incident')
 
@@ -80,26 +84,26 @@ with sync_playwright() as p:
     page.get_by_role('button', name='Choose another draft', exact=True).click()
     if page.get_by_role('dialog').is_visible():
         page.get_by_role('dialog').get_by_role('button', name='Confirm', exact=True).click()
-    expect(page.locator('#form-draft-preparer')).to_be_focused()
-    page.locator('#form-draft-store').select_option('CR3')
-    page.locator('#form-draft-preparer').fill('Manager B')
-    expect(page.locator('[data-form-editor]').get_by_text('No drafts for this task, store and date.')).to_be_visible()
+    expect(page.locator('[data-forms-heading]')).to_be_focused()
+    expect(page.locator('[data-forms-status=draft]')).to_have_attribute('aria-pressed', 'true')
+    page.locator('#saved-forms-store').select_option('CR3')
+    expect(rows(page)).to_have_count(0)
+    choose('CR3', '2026-10-20', 'Manager B')
     page.get_by_role('button', name='Start new draft', exact=True).click()
     expect(employee()).to_have_value('')
     employee().fill('Carl')
     page.get_by_role('button', name='Choose another draft', exact=True).click()
     if page.get_by_role('dialog').is_visible():
         page.get_by_role('dialog').get_by_role('button', name='Confirm', exact=True).click()
-    page.locator('#form-draft-store').select_option('CR2')
-    expect(page.locator('[data-form-editor]').get_by_text('Preparer: Manager A')).to_be_visible()
-    expect(page.locator('[data-form-editor]').get_by_text('Preparer: Manager B')).to_have_count(0)
+    page.locator('#saved-forms-store').select_option('CR2')
+    expect(rows(page).filter(has_text='Preparer: Manager A')).to_be_visible()
+    expect(rows(page).filter(has_text='Preparer: Manager B')).to_have_count(0)
     # A cash-out draft for the same store/date is a different task and never appears here.
     assert all(json.loads(d['raw'])['context']['task'] == 'form' for d in drafts())
 
     # Scenario 2: reload keeps the draft; leaving asks first; corrupt and denied storage are explicit.
     page.reload(); unlock()
-    choose('CR2', '2026-10-20', 'Manager C')
-    page.locator('[data-form-editor]').get_by_role('button', name='Resume as a copy', exact=True).click()
+    resume(page, rows(page).filter(has_text='Preparer: Manager A'), 'Manager C')
     expect(employee()).to_have_value('Ana López')
     expect(incident()).to_have_value('Llegó tarde.\nSecond line')
     incident().fill('Llegó tarde.\nSecond line\nThird line')
@@ -122,9 +126,7 @@ with sync_playwright() as p:
     other = context.new_page(); other.on('pageerror', lambda e: errors.append(str(e)))
     other.goto(base + '/internal/forms#saved'); other.wait_for_load_state('networkidle')
     other.locator('#cashout-code').fill(TOKEN); other.get_by_role('button', name='Unlock', exact=True).click()
-    other.get_by_role('button', name='New form', exact=True).click();other.locator('[data-forms-new-type=write-up]').click()
-    other.locator('#form-draft-store').select_option('CR2'); other.locator('#form-draft-date').fill('2026-10-20'); other.locator('#form-draft-preparer').fill('Tab two')
-    other.locator('[data-form-editor]').get_by_role('button', name='Resume as a copy', exact=True).first.click()
+    resume(other, rows(other).filter(has_text='Preparer: Manager A'), 'Tab two')
     other.locator('[data-form-editor] #form-field-employee').fill('Other tab edit')
     expect(employee()).to_have_value('Ana López')
     other.close()
@@ -149,15 +151,17 @@ with sync_playwright() as p:
     page.get_by_role('button', name='Choose another draft', exact=True).click()
     if page.get_by_role('dialog').is_visible():
         page.get_by_role('dialog').get_by_role('button', name='Confirm', exact=True).click()
-    page.locator('[data-form-editor]').get_by_role('button', name='Refresh drafts', exact=True).click()
-    expect(page.locator('[data-form-editor]').get_by_text('This draft could not be read.', exact=False)).to_be_visible()
+    page.get_by_role('button', name='Refresh list', exact=True).click()
+    recovery = page.locator('[data-forms-library=saved] [data-form-draft-recovery]')
+    recovery.locator('summary').click()
+    expect(recovery.get_by_text('This form draft cannot be resumed.', exact=False)).to_be_visible()
     with page.expect_download() as dl:
-        page.locator('[data-form-editor] li', has_text='This draft could not be read.').get_by_role('button', name='Download original source', exact=True).click()
+        recovery.get_by_role('button', name='Download original source', exact=True).click()
     assert open(dl.value.path()).read() == '{broken write-up'
     assert page.evaluate('(k) => localStorage.getItem(k)', corrupt_key) == '{broken write-up'
 
     # Expired code while editing: the editor stays behind the gate and comes back intact.
-    page.locator('#form-draft-preparer').fill('Manager D')
+    choose('CR2', '2026-10-20', 'Manager D')
     page.get_by_role('button', name='Start new draft', exact=True).click()
     employee().fill('Dana')
     incident().fill('Kept through an expired code')
@@ -180,9 +184,9 @@ with sync_playwright() as p:
     dana = [json.loads(d['raw']) for d in drafts() if d['raw'].startswith('{') and 'Dana' in d['raw']]
     assert len(dana) == 1 and dana[0]['payload']['savedId'] == 'saved00001', dana
     page.get_by_role('button', name='Back to drafts & saved', exact=True).click()
-    choose('CR2', '2026-10-20', 'Manager E')
-    resume = page.locator('[data-form-editor] li', has_text='Preparer: Manager D').get_by_role('button', name='Resume as a copy', exact=True)
-    resume.click()
+    copies = page.locator('[data-forms-library=saved] [data-form-saved-drafts]')
+    copies.locator('summary').click()
+    resume(page, copies.locator('li', has_text='Preparer: Manager D'), 'Manager E')
     expect(page.get_by_text('This draft was already saved.', exact=False)).to_be_visible()
     expect(page.get_by_role('button', name='Review form', exact=True)).to_be_disabled()
     page.get_by_role('button', name='Edit as a new form', exact=True).click()

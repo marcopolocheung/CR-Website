@@ -2,6 +2,7 @@ import { schedulerScreenSpanish } from './scheduler-screen'
 import { scheduleShellSpanish } from './schedule-shell'
 import { formsSpanish } from './forms-entry'
 import { formsDraftSpanish } from './forms-drafts'
+import { formsPaperSpanish } from './forms-paper'
 import { formsWorkspaceSpanish } from './forms-workspace'
 import { planningSpanish } from './planning'
 import { hoursSpanish } from './special-hours'
@@ -20,7 +21,7 @@ const es: Record<keyof typeof en, string> = {
   ...filesSpanish,
   ...formsSpanish,
   ...formsDraftSpanish,
-  ...formsWorkspaceSpanish,
+  ...formsPaperSpanish, ...formsWorkspaceSpanish,
   "inventoryViews.unknownIds": "ID desconocidos o retirados",
   "inventoryViews.workingCatalog": "Etiquetas: catálogo capturado del conteo de trabajo, revisión {revision}. Las versiones anteriores del catálogo del servidor no están disponibles; las columnas se unen por ID.",
   "inventoryViews.unavailableLabels": "No se pudo cargar el catálogo compartido actual. Los campos guardados se muestran por ID sin modificar, salvo que haya un catálogo del dispositivo para la misma fecha.",
@@ -862,10 +863,6 @@ const es: Record<keyof typeof en, string> = {
   "forms.deleteNamed": "Eliminar {type} de {employee}, {date}",
   "forms.deleteTitle": "¿Eliminar formulario guardado?",
   "forms.deleteDescription": "El formulario guardado se elimina permanentemente de todas las listas. No se puede deshacer. Los borradores del dispositivo y las copias descargadas o impresas son independientes.",
-  "formDrafts.injury-reportTitle": "Nuevo informe de lesión: elige local, fecha y tu nombre",
-  "formDrafts.customer-complaintTitle": "Nueva queja de cliente: elige local, fecha y tu nombre",
-  "formDrafts.payroll-change-requestTitle": "Nueva solicitud de cambio de nómina: elige local, fecha y tu nombre",
-  "formDrafts.pay-rate-increaseTitle": "Nueva solicitud de aumento: elige local, fecha y tu nombre",
   "forms.search": "Buscar persona, etiqueta, preparador, local o fecha",
   "forms.type": "Tipo de formulario",
   "forms.allTypes": "Todos los formularios",
@@ -891,8 +888,6 @@ const es: Record<keyof typeof en, string> = {
   "forms.colDetails": "Etiqueta o preparador",
   "forms.colActions": "Acciones",
   "forms.retry": "Intentar de nuevo",
-  "formDrafts.writeUpTitle": "Nueva amonestación: elija la tienda, la fecha y su nombre",
-  "formDrafts.intro": "Su trabajo se guarda en este dispositivo mientras escribe, así que no se pierde al recargar o cerrar la pestaña. Solo queda en el servidor cuando presiona Guardar.",
   "formDrafts.saved": "Guardado en el servidor. Esta copia permanece en el dispositivo como referencia.",
   "formDrafts.alreadySaved": "Este borrador ya se guardó como amonestación. Guardarlo de nuevo crea una segunda amonestación aparte.",
   "formDrafts.saveAnother": "Editar como amonestación nueva",

@@ -1,11 +1,6 @@
 // Presentation only: canonical stored fields/options and official paper wording stay in their existing contracts.
 export const formsEnglish = {
-  'formsEntry.originalDeclaration': 'Original form wording (English)',
-  "formsEntry.jump": "Jump to section",
-  "formsEntry.required": "Required",
-  "formsEntry.optional": "Optional",
   "formsEntry.notProvided": "Not provided",
-  "formsEntry.editSection": "Edit {section}",
   "formsEntry.choose": "Select…",
   "formsEntry.recordedSignature": "Signature/name fields contain recorded text. Print for any required handwritten signatures.",
   "formsEntry.requiredError": "Enter this required field.",
@@ -163,12 +158,7 @@ export const formsEnglish = {
   "formsEntry.option.termination": "Termination",
 } as const
 export const formsSpanish = {
-  'formsEntry.originalDeclaration': 'Texto original del formulario (inglés)',
-  "formsEntry.jump": "Ir a la sección",
-  "formsEntry.required": "Obligatorio",
-  "formsEntry.optional": "Opcional",
   "formsEntry.notProvided": "Sin proporcionar",
-  "formsEntry.editSection": "Editar {section}",
   "formsEntry.choose": "Seleccione…",
   "formsEntry.recordedSignature": "Los campos de firma o nombre contienen texto registrado. Imprima para obtener las firmas manuscritas necesarias.",
   "formsEntry.requiredError": "Complete este campo obligatorio.",

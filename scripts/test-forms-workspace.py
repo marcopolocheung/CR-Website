@@ -220,19 +220,19 @@ with sync_playwright() as p:
             field(page, 'expected').fill('Independent correction value')
             field(page, 'employeeSignature').fill('New Ana López')
             field(page, 'managerSignature').fill('New manager')
-            page.get_by_role('checkbox', name='Attendance', exact=True).check()
-            page.get_by_role('checkbox', name='Written', exact=True).check()
+            page.get_by_role('checkbox', name='ATTENDANCE', exact=True).check()
+            page.get_by_role('checkbox', name='WRITTEN', exact=True).check()
         elif kind == 'injury-report':
             field(page, 'employee').fill('Injured José')
             field(page, 'incidentDate').fill('2026-11-22')
             field(page, 'description').fill(LONG)
             field(page, 'reportedBy').fill('Independent reporter')
-            page.get_by_role('checkbox', name='Called 911', exact=True).check()
+            page.get_by_role('checkbox', name='Call 911', exact=True).check()
         elif kind == 'customer-complaint':
             field(page, 'customer').fill('Customer María')
             field(page, 'comments').fill(LONG)
             field(page, 'resolution').fill('Independent customer resolution')
-            page.get_by_role('checkbox', name='Rice cold', exact=True).check()
+            page.get_by_role('checkbox', name='Rice Cold', exact=True).check()
         elif kind == 'payroll-change-request':
             field(page, 'employee').fill('Payroll René')
             field(page, 'periodEnd').fill('2026-11-20')
@@ -255,10 +255,7 @@ with sync_playwright() as p:
         expect(page.locator('[data-form-review]')).to_contain_text('Line 40:')
         assert len(state['writes']) == writes
         # Edit answers returns to the same values, not a new draft or server record.
-        if kind=='write-up':
-            page.locator('[data-form-review]').get_by_role('button',name=re.compile('^Edit ')).first.click()
-            expect(page.locator('[data-form-editor] [id^=form-section-]:focus')).to_have_count(1)
-        else: page.get_by_role('button', name='Edit answers', exact=True).first.click()
+        page.get_by_role('button', name='Edit answers', exact=True).first.click()
         expect(page.locator('[data-form-editor]')).to_be_visible()
         assert drafts(page) == before
         review(page)
@@ -284,10 +281,10 @@ with sync_playwright() as p:
         if kind == 'write-up':
             for expected in ('New Ana López', 'Independent correction value', 'ATTENDANCE', 'WRITTEN'):
                 assert expected in printed, expected
-        if kind == 'injury-report': assert 'Called 911' in printed and 'Independent reporter' in printed
-        if kind == 'customer-complaint': assert 'Rice cold' in printed and 'Independent customer resolution' in printed
-        if kind == 'payroll-change-request': assert '24.50' in printed and 'Payroll René' in printed and 'Attach a copy of ID' in printed
-        if kind == 'pay-rate-increase': assert '15.00' in printed and '16.50' in printed and 'Hourly' in printed and 'I have reviewed the employee' in printed
+        if kind == 'injury-report': assert 'Call 911' in printed and 'Independent reporter' in printed
+        if kind == 'customer-complaint': assert 'Rice Cold' in printed and 'Independent customer resolution' in printed
+        if kind == 'payroll-change-request': assert '24.50' in printed and 'Payroll René' in printed and 'Full Name change has to submit copy of ID' in printed
+        if kind == 'pay-rate-increase': assert '15.00' in printed and '16.50' in printed and 'Hourly' in printed and 'I have reviewed the performance record' in printed
         # afterprint returns to Spanish, then restore English for next fixture.
         page.get_by_role('button', name='English', exact=True).click()
         nav(page, 'saved')

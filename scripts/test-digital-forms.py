@@ -30,7 +30,6 @@ with sync_playwright() as p:
     def choose(title, index):
         page.get_by_role('button', name='New form', exact=True).click()
         page.locator('[data-forms-new-type="'+dict((title,kind) for kind,title in cases)[title]+'"]').click()
-        if page.get_by_role('dialog').is_visible(): page.get_by_role('dialog').locator('button').last.click()
         page.locator('#form-draft-store').select_option('CR2' if index % 2 else 'CR3')
         page.locator('#form-draft-date').fill(f'2026-11-0{index}')
         page.locator('#form-draft-preparer').fill('Acceptance manager')
@@ -54,11 +53,11 @@ with sync_playwright() as p:
             page.once('dialog', lambda dialog: dialog.accept())
             page.reload()
             unlock()
-            choose(title, index)
-            page.get_by_role('button', name='Resume as a copy', exact=True).click()
+            draft_rows.get_by_role('button', name='Resume as a copy', exact=True).click()
+            page.get_by_role('dialog').get_by_role('button', name='Resume as a copy', exact=True).click()
             expect(page.locator('[data-form-editor] #form-field-description')).to_have_value(LONG)
         elif kind == 'customer-complaint':
-            page.get_by_role('checkbox', name='Rice cold', exact=True).check()
+            page.get_by_role('checkbox', name='Rice Cold', exact=True).check()
             page.locator('[data-form-editor] #form-field-comments').fill('Synthetic cold rice complaint')
         elif kind == 'payroll-change-request':
             page.locator('[data-form-editor] #form-field-employee').fill('Synthetic payroll employee')
