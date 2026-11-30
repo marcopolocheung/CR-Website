@@ -7,7 +7,8 @@ import argparse, base64, csv, hashlib, io, json, re
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs, unquote
 from playwright.sync_api import expect, sync_playwright
-from import_browser_helpers import set_source, hours_review, hours_report, hours_copies
+import cash_sheet_steps as steps
+from import_browser_helpers import set_source, hours_review, hours_report
 
 TOKEN = 'synthetic-files-token'
 CORS = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Authorization, Content-Type, X-File-Meta',
@@ -224,13 +225,13 @@ def check_unconfigured(browser, base, results):
 
 def check_import_source(browser, base, results):
     api = FileApi(); context, page, errors = start(browser, base, api, width=1280, path='/internal/bookkeeping/')
-    page.locator('#cashout-code').fill(TOKEN); page.get_by_role('button', name='Unlock', exact=True).first.click(); expect(page.locator('#cashout-store')).to_be_visible()
-    page.locator('#tab-hours').click(); page.locator('#hc-location').select_option(index=1); page.locator('#hc-start').fill('2026-10-01'); page.locator('#hc-end').fill('2026-10-31'); page.locator('#hc-preparer').fill('Synthetic preparer')
+    steps.tab(page, 'saved'); steps.code(page, TOKEN)
+    steps.start(page, 'hours', 'Synthetic preparer', 'CR3', '2026-10-01', '2026-10-31')
     s = io.StringIO(); w = csv.writer(s); w.writerow(['Employee External Id', 'Employee', 'Job Title', 'In Date', 'Out Date', 'Total Hours', 'Regular Hours', 'Overtime Hours'])
     w.writerow(['e1', 'Synthetic worker', 'Cook', '10/24/2026 08:00 AM', '10/24/2026 04:00 PM', '8', '7.5', '0.5']); raw = s.getvalue().encode()
     set_source(page, '#hc-file', {'name': 'original.csv', 'mimeType': 'text/csv', 'buffer': raw})
-    history = page.locator('#panel-hours').get_by_role('region', name='Shared import history', exact=True)
-    hours_copies(page); hours_review(page); page.locator('#hours-reviewed').check(); hours_report(page)
+    history = page.locator('#panel-hours section[aria-label="Save this report"]')
+    hours_review(page); page.locator('#hours-reviewed').check(); hours_report(page)
     history.locator('[data-history=save]').click(); expect(history).to_contain_text('Reviewed import saved to server')
     assert not api.writes(), 'saving an import must not upload the raw file'
     record_id = next(iter(api.imports))

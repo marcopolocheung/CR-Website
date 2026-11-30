@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readUnassignedCashout, changeCount, changeAmount, countInput, amountInput, parseCountInput, parseDenominationAmount, cashoutServerSheet, isCashoutDraftSheet } from './cashout-draft'
+import { stepCount, readUnassignedCashout, changeCount, changeAmount, countInput, amountInput, parseCountInput, parseDenominationAmount, cashoutServerSheet, isCashoutDraftSheet } from './cashout-draft'
 import { DENOMINATIONS, dayTotals } from '../cashout'
 const source = () => ({ am: [{ name: 'Nombre original', counts: DENOMINATIONS.map((_,i) => i === 0 ? 3 : 0), toast: '125.50' }], pm: [], zReport: '600.25' })
 test('unassigned legacy sheet retains counts, AM/PM, source names and Toast/Z text without inventing context', () => {
@@ -109,4 +109,26 @@ test('amount metadata stays local while found cash survives wire serialization a
   assert.ok(isCashoutDraftSheet({ ...draft, extraMoney: 'invalid text retained' }))
   assert.equal(isCashoutDraftSheet({ ...draft, extraMoney: 125 }), false)
   assert.equal(isCashoutDraftSheet({ ...draft, am: [{ ...cashier, amountInputs: ['1'] }] }), false)
+})
+
+test('arrows move both boxes together without confusing blank with zero or replacing invalid entries', () => {
+  const twenty = DENOMINATIONS.indexOf(2000), penny = DENOMINATIONS.indexOf(1)
+  const blank = { name: '', toast: '', counts: DENOMINATIONS.map(() => 0), countInputs: DENOMINATIONS.map(() => '') }
+  const shown = (cashier: typeof blank | NonNullable<ReturnType<typeof stepCount>>, index: number) => [countInput(cashier, index), amountInput(cashier, index), cashier.counts[index]]
+  for (const field of ['count', 'amount'] as const) {
+    assert.equal(stepCount(blank, twenty, -1, field), null)
+    const one = stepCount(blank, twenty, 1, field)!
+    assert.deepEqual(shown(one, twenty), ['1', '20.00', 1])
+    assert.deepEqual(shown(stepCount(one, twenty, 1, field)!, twenty), ['2', '40.00', 2])
+    const zero = stepCount(one, twenty, -1, field)!
+    assert.deepEqual(shown(zero, twenty), ['0', '0.00', 0])
+    assert.equal(stepCount(zero, twenty, -1, field), null)
+    assert.equal(stepCount(changeCount(blank, twenty, '100000'), twenty, 1, field), null)
+    assert.ok(isCashoutDraftSheet({ am: [one, zero], pm: [], zReport: '' }))
+  }
+  assert.deepEqual(shown(stepCount(changeAmount(blank, twenty, '80'), twenty, 1, 'amount')!, twenty), ['5', '100.00', 5])
+  assert.deepEqual(shown(stepCount(changeCount(blank, penny, '6'), penny, 1, 'amount')!, penny), ['7', '0.07', 7])
+  assert.equal(stepCount(changeCount(blank, twenty, '3x'), twenty, 1, 'count'), null)
+  assert.equal(stepCount(changeAmount(blank, twenty, '30'), twenty, 1, 'amount'), null)
+  assert.deepEqual(blank.countInputs, DENOMINATIONS.map(() => ''))
 })

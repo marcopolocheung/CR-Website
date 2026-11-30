@@ -3,6 +3,7 @@ import csv,io,json,hashlib,subprocess,sys
 from pathlib import Path
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright,expect
+import cash_sheet_steps as steps
 from import_browser_helpers import set_source,hours_review,hours_stage,hours_report, hours_copies
 BASE=sys.argv[1];assert urlparse(BASE).hostname in ('127.0.0.1','localhost')
 ROOT=Path(__file__).resolve().parent.parent;ART=ROOT/'docs/internal-tools-overhaul/evidence/step-09/screens';ART.mkdir(parents=True,exist_ok=True)
@@ -35,10 +36,11 @@ with sync_playwright() as p:
   else:external.append(r.request.url);r.abort()
  context.route('**/*',guard);context.route('http://127.0.0.1:8787/**',api)
  page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)));page.on('dialog',lambda d:d.accept() if d.type=='beforeunload' else d.dismiss())
- page.goto(BASE+'/internal/bookkeeping/#hours');page.wait_for_load_state('networkidle');page.locator('#tab-hours').click()
- page.locator('#hc-location').select_option(index=1);page.locator('#hc-start').fill('2026-10-24');page.locator('#hc-end').fill('2026-10-24');page.locator('#hc-preparer').fill('Synthetic hours preparer')
+ page.goto(BASE+'/internal/bookkeeping/#hours');page.wait_for_load_state('networkidle')
+ # The report link opens this sheet's own start box.
+ expect(page.get_by_role('dialog',name='Employee hours')).to_be_visible();steps.fill_start(page,'Synthetic hours preparer','CR3','2026-10-24','2026-10-24')
  set_source(page,'#hc-file',csvfile());hours_review(page)
- expect(page.locator('[data-hours-stage]')).to_be_focused();expect(page.locator('[data-hours-counts]')).to_contain_text('5 source rows · 2 included · 3 excluded')
+ expect(page.locator('#panel-hours [data-sheet-step]')).to_be_focused();expect(page.locator('[data-hours-counts]')).to_contain_text('5 source rows · 2 included · 3 excluded')
  group=page.locator('[data-hours-employee="E-A"]');expect(group).to_contain_text('11');expect(group).to_contain_text('9.5');expect(group).to_contain_text('1.5')
  page.locator('#hours-queue-filter').select_option('excluded');expect(page.locator('[data-hours-issue]')).to_have_count(3)
  page.locator('[data-hours-issue="6"]').get_by_role('button',name='Source row details',exact=True).click();expect(page.locator('[data-hours-row="6"]')).to_be_focused()
@@ -53,23 +55,23 @@ with sync_playwright() as p:
  with page.expect_download() as again:page.locator('#hc-download').click()
  assert hashlib.sha256(Path(again.value.path()).read_bytes()).hexdigest()==first
  context.set_offline(False)
- page.locator('#panel-hours').get_by_role('button',name='Save a copy on this device',exact=True).click()
+ hours_copies(page);page.locator('#panel-hours').get_by_role('button',name='Save a copy on this device',exact=True).click()
  expect(page.locator('#panel-hours').get_by_role('status').filter(has_text='saved on this device')).to_be_visible()
  saved=page.evaluate("Object.entries(localStorage).find(([key])=>key.startsWith('cr-internal-draft:')&&key.includes('hours-import'))")
  # Directory loading/failure is distinct and preserves established export eligibility.
- page.locator('#tab-cash-out').click();page.locator('#cashout-code').fill('synthetic-hours-stages');page.get_by_role('button',name='Unlock',exact=True).click();expect(page.locator('#cashout-store')).to_be_visible();page.locator('#tab-hours').click();hours_stage(page,'review')
+ steps.tab(page,'saved');steps.code(page,'synthetic-hours-stages');steps.reopen(page,'hours');hours_stage(page,'review');steps.show(page,'[data-hours-mapping]')
  mode['directory']='hold';page.locator('#mapping-load').click();expect(page.locator('#panel-hours')).to_contain_text('Loading employee directory')
  expect(page.locator('#hc-accept')).to_be_enabled()
  held.pop().fulfill(status=503,json={},headers=cors);expect(page.locator('#panel-hours')).to_contain_text('unavailable or not configured');expect(page.locator('#hc-accept')).to_be_enabled();expect(page.locator('#hours-reviewed')).to_be_checked()
  # Pending completion after same-context restore cannot replace that snapshot's reviewed identity state.
- hours_copies(page);mode['directory']='hold';page.locator('#mapping-load').click();page.wait_for_timeout(50);assert held
+ hours_copies(page);steps.show(page,'[data-hours-mapping]');mode['directory']='hold';page.locator('#mapping-load').click();page.wait_for_timeout(50);assert held
  page.locator('#panel-hours').get_by_role('button',name='Resume as a copy',exact=True).first.click();page.get_by_role('dialog').locator('button').last.click()
  expect(page.locator('#hours-reviewed')).not_to_be_checked();assert page.locator('#hc-file').evaluate('(e)=>e.files.length')==0
  held.pop().fulfill(status=200,json={'record':None},headers=cors)
  expect(page.locator('#mapping-new-name')).to_have_count(0)
  assert page.evaluate('key=>localStorage.getItem(key)',saved[0])==saved[1]
  # A preparer/period edit invalidates acceptance while retaining rows for re-review.
- hours_stage(page,'files');page.locator('#hc-preparer').fill('Restored editor');page.locator('#hc-end').fill('2026-10-25');hours_review(page)
+ hours_stage(page,'files');page.locator('#hc-preparer').fill('Restored editor');page.locator('#hc-end').fill('2026-10-25');hours_review(page,True)
  expect(page.locator('[data-hours-counts]')).to_contain_text('5 source rows · 3 included · 2 excluded');expect(page.locator('#hours-reviewed')).not_to_be_checked()
  for width,name in [(1440,'hours-desktop'),(768,'hours-tablet'),(390,'hours-phone'),(320,'hours-spanish-enlarged')]:
   page.set_viewport_size({'width':width,'height':1000})
@@ -78,7 +80,7 @@ with sync_playwright() as p:
   page.screenshot(path=str(ART/(name+'.png')),full_page=True)
  page.evaluate('document.documentElement.style.fontSize="16px"');page.set_viewport_size({'width':1440,'height':1000});page.locator('#hours-reviewed').focus();page.keyboard.press('Space');expect(page.locator('#hours-reviewed')).to_be_checked()
  page.evaluate('window.dispatchEvent(new Event("beforeprint"))');expect(page.locator('#hours-review-title')).to_have_text('Review employee hours');page.pdf(path=str(ART/'hours-review-english.pdf'),format='Letter');page.evaluate('window.dispatchEvent(new Event("afterprint"))')
- mode['directory']='auth';page.locator('#mapping-load').click();expect(page.locator('#mapping-load')).to_be_disabled();expect(page.locator('#hc-accept')).to_be_enabled();expect(page.locator('#hours-reviewed')).to_be_checked()
+ steps.show(page,'[data-hours-mapping]');mode['directory']='auth';page.locator('#mapping-load').click();expect(page.locator('#mapping-load')).to_be_disabled();expect(page.locator('#hc-accept')).to_be_enabled();expect(page.locator('#hours-reviewed')).to_be_checked()
  from urllib.request import urlopen
  targets=json.load(urlopen('http://127.0.0.1:9339/json/list'));target=next(item['id'] for item in targets if item.get('url')==page.url)
  subprocess.run(['rea-project','run','--project',str(ROOT),'--','inspect-web-page','http://127.0.0.1:9339',target,'--include-accessibility-text','--include-storage-keys','--json'],check=True,stdout=subprocess.DEVNULL)

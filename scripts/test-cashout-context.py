@@ -5,6 +5,7 @@ import json
 import sys
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
+import cash_sheet_steps as steps
 
 base=sys.argv[1] if len(sys.argv)>1 else 'http://127.0.0.1:3017'
 assert urlparse(base).hostname in ('127.0.0.1','localhost')
@@ -41,27 +42,25 @@ with sync_playwright() as p:
     page.goto(base+'/internal/bookkeeping/');page.wait_for_load_state('networkidle')
     page.evaluate('(raw)=>localStorage.setItem("cr-cash-out",raw)',raw)
     def unlock():
-        page.locator('#cashout-code').fill(TOKEN)
-        page.get_by_role('button',name='Unlock',exact=True).click()
-        expect(page.locator('#draft-preparer')).to_be_visible()
+        steps.tab(page,'saved');steps.code(page,TOKEN)
     def choose(store,date,preparer):
         page.locator('#cashout-store').select_option(store)
         page.locator('#cashout-date').fill(date)
         page.locator('#draft-preparer').fill(preparer)
     def start_new(store,date,preparer):
-        choose(store,date,preparer)
-        page.get_by_role('button',name='Start new draft',exact=True).click()
+        steps.start(page,'cash-out',preparer,store,date)
         expect(page.get_by_label('Cashier name',exact=True).first).to_be_visible()
     def leave():
-        open_cash_detail(page, 'context')
-        page.get_by_role('button',name='Choose another draft',exact=True).click()
-        if page.get_by_role('dialog').is_visible():
-            page.get_by_role('dialog').get_by_role('button', name='Confirm', exact=True).click()
-        expect(page.locator('#draft-preparer')).to_be_visible()
-    def source_row(preparer):
-        return page.locator('li').filter(has=page.get_by_text('Preparer: '+preparer,exact=True))
+        steps.leave_count(page)
+        expect(page.locator('#cashout-editor')).to_have_count(0)
+    def find(store,date):
+        steps.tab(page,'saved')
+        page.locator('[data-cash-status=draft]').click()
+        page.locator('#cash-list-store').select_option(store)
+        page.locator('#cash-list-from').fill(date);page.locator('#cash-list-to').fill(date)
     unlock()
     assert page.locator('#cashout-editor').count()==0
+    page.get_by_role('button',name='Choose its store and date',exact=True).click()
     choose('CR2','2026-10-20','CR2-2026-10-20')
     assignment=page.get_by_role('button',name='Use older draft for selected store/date',exact=True)
     assignment.click();dialog=page.get_by_role('dialog')
@@ -96,26 +95,26 @@ with sync_playwright() as p:
     page.reload();page.wait_for_load_state('networkidle');unlock()
     assert page.locator('#cashout-editor').count()==0
     for index,(store,date) in enumerate(combinations):
-        choose(store,date,'Resume '+store+'-'+date)
-        source_row(store+'-'+date).get_by_role('button',name='Resume as a copy',exact=True).click()
+        find(store,date)
+        steps.resume_count(page,store+'-'+date,'Resume '+store+'-'+date)
         expect(page.get_by_label('Cashier name',exact=True).first).to_have_value(store+' '+date)
         expect(page.locator('#am-0-10000')).to_have_value(str(index+1))
         expect(page.locator('#am-0-toast')).to_have_value(str(index+1)+'11.25')
         expect(page.locator('#z-report')).to_have_value(str(index+1)+'99.99')
-        expect(page.locator('#cashout-store')).to_have_value(store)
-        expect(page.locator('#cashout-date')).to_have_value(date)
+        expect(page.locator('#cash-store')).to_have_value(store)
+        expect(page.locator('#cash-date')).to_have_value(date)
         leave()
     for index in range(12):
         store,date=combinations[index%4]
-        choose(store,date,'Rapid selection')
+        find(store,date)
     store,date=combinations[3]
-    expect(source_row(store+'-'+date)).to_be_visible()
-    for text in page.locator('li > p.font-medium').all_text_contents():
-        assert store in text and date in text,'Chooser showed another context after a rapid switch'
+    expect(steps.row(page,store+'-'+date).first).to_be_visible()
+    for text in page.locator('[data-cash-row]').all_inner_texts():
+        assert store in text and '10/21/2026' in text,'List showed another store or date after a rapid switch: '+text
     # A load from an unmounted editor cannot open a dialog or replace the newer record.
     mode['hold_day']=True
-    choose('CR2','2026-10-20','Late request source')
-    source_row('CR2-2026-10-20').get_by_role('button',name='Resume as a copy',exact=True).click()
+    find('CR2','2026-10-20')
+    steps.resume_count(page,'CR2-2026-10-20','Late request source')
     open_cash_detail(page, 'tools')
     page.get_by_role('link',name='Load saved',exact=True).click()
     expect(page.locator('[data-lookup-detail]')).to_contain_text('Loading')
@@ -146,17 +145,14 @@ with sync_playwright() as p:
     page.evaluate('() => { Storage.prototype.setItem=function(){throw new DOMException("denied","SecurityError")} }')
     page.get_by_label('Cashier name',exact=True).first.fill('Retain after denied storage')
     expect(page.locator('[data-save-state]')).to_have_attribute('data-save-state','failed')
-    open_cash_detail(page, 'context')
-    page.get_by_role('button',name='Choose another draft',exact=True).click()
-    if page.get_by_role('dialog').is_visible():
-        page.get_by_role('dialog').get_by_role('button', name='Confirm', exact=True).click()
+    steps.leave_count(page)
     expect(page.get_by_label('Cashier name',exact=True).first).to_have_value('Retain after denied storage')
     assert page.evaluate('localStorage.getItem("cr-cash-out")')==raw
     # Malformed legacy source offers recovery, with no assignment/coercion.
     broken=context.new_page();broken.on('pageerror',lambda error:errors.append(str(error)))
     broken.goto(base+'/internal/bookkeeping/');broken.wait_for_load_state('networkidle')
     broken.evaluate('localStorage.setItem("cr-cash-out","{broken original source")')
-    broken.locator('#cashout-code').fill(TOKEN);broken.get_by_role('button',name='Unlock',exact=True).click()
+    steps.tab(broken,'saved');steps.code(broken,TOKEN);broken.get_by_role('button',name='Choose its store and date',exact=True).click()
     expect(broken.get_by_text('This older draft could not be assigned.',exact=False)).to_be_visible()
     expect(broken.get_by_role('button',name='Use older draft for selected store/date',exact=True)).not_to_be_visible()
     with broken.expect_download() as download:

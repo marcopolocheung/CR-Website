@@ -18,3 +18,5 @@
 @media print { .printNotices { display: block; } .screenNotices { display: none; } }
 
 .filters > div { min-width: 0; }
+.sheet { min-width: 0; }
+.sheet [hidden] { display: none !important; }

@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 from playwright.sync_api import sync_playwright, expect
+import cash_sheet_steps as steps
 from import_browser_helpers import set_source, hours_review, hours_stage, hours_report
 BASE=sys.argv[1]
 assert urlparse(BASE).hostname in ('127.0.0.1','localhost')
@@ -19,8 +20,7 @@ def run():
   def reject(r):remote.append(r.request.url);r.abort()
   context.route('https://*.workers.dev/**',reject)
   page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
-  page.goto(BASE+'/internal/bookkeeping/');page.wait_for_load_state('networkidle');page.locator('#tab-hours').tap()
-  page.locator('#hc-location').select_option(index=1);page.locator('#hc-start').fill('2026-10-24');page.locator('#hc-end').fill('2026-10-24')
+  page.goto(BASE+'/internal/bookkeeping/');page.wait_for_load_state('networkidle');steps.start(page,'hours','Synthetic preparer','CR3','2026-10-24','2026-10-24')
   normal=['e1','Synthetic','Cook','10/24/2026 11:00 PM','10/25/2026 02:00 AM','3','2.5','0.5']
   missing=normal.copy();missing[0]=''
   set_source(page,'#hc-file',source([missing]));hours_review(page,True);expect(page.locator('[data-hours-row="3"]')).to_contain_text('Missing employee name or external ID')

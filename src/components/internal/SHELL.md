@@ -123,6 +123,7 @@ EntryWorkspace gets an opt-in collapsed keyboard-help mode; other consumers keep
 the inline default. Cash caps its sticky summary at half the measured visual viewport
 and adapts denomination rows at small widths; financial values stay unbroken.
 
-The selector, validation-focus reveal and keypad Previous/Next share the active
-drawer state. Removing/changing focus never grants access or changes record context.
+Every drawer is on one sheet. Each count and amount has arrows that move both by one
+bill or coin; the Up and Down keys do the same. These never grant access or change
+the record's store or date.
 This is presentation work; enhanced saved lookup/history remains Step 07.

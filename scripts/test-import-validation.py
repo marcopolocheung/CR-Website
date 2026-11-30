@@ -10,7 +10,8 @@ import sys
 import tempfile
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
-from import_browser_helpers import set_source, confirm_replacement, hours_review, hours_report, sales_stage, sales_report
+import cash_sheet_steps as steps
+from import_browser_helpers import set_source, confirm_replacement, hours_review, hours_report, sales_report
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:3017'
 if urlparse(BASE).hostname not in ('localhost', '127.0.0.1'):
@@ -40,15 +41,13 @@ def run():
         page.on('dialog', lambda dialog: dialog.dismiss())
         page.goto(BASE + '/internal/bookkeeping/')
         page.wait_for_load_state('networkidle')
-        page.locator('#tab-sales').tap()
+        steps.start(page, 'sales', 'Original preparer', 'CR3', '2026-10-20')
         sales = page.locator('#panel-sales')
         # Scope the existing export action to its mounted converter panel.
         download = sales.locator('#sc-download')
         prepare = sales.locator('#sc-prepare')
-        page.locator('#sc-first').fill('Original preparer')
-        page.locator('#sc-date').fill('2026-10-20')
+        expect(page.locator('#sc-first')).to_have_value('Original'); page.locator('#sc-last').fill(''); page.locator('#sc-first').fill('Original preparer')
         expect(page.locator('#sc-day')).to_have_value('TUE')
-        page.locator('#sc-location').select_option(index=1)
         for key in ('general', 'lunch', 'dinner'):
             set_source(page, '#sc-file-' + key, source(key))
             expect(page.locator('#sc-file-' + key + '-feedback')).to_contain_text('File checks passed')
@@ -93,11 +92,14 @@ def run():
         page.evaluate('window.releaseOldFile()')
         expect(page.locator('#sc-file-general-feedback')).to_contain_text('pasó las comprobaciones')
         # Validate manual amounts rather than exporting parseFloat("12oops") as 12.
-        prepare.tap()
         page.locator('#sc-amDeposit').fill('12oops')
+        prepare.tap()
+        expect(page.locator('#sc-amDeposit')).to_be_focused()
+        expect(page.locator('[data-sales-stage]')).to_have_attribute('data-sales-stage', 'files')
         expect(page.locator('#sc-accept')).to_be_disabled()
-        expect(sales.get_by_role('alert')).to_contain_text('importe completo')
+        expect(page.locator('#sc-amDeposit-error')).to_contain_text('importe completo')
         page.locator('#sc-amDeposit').fill('123.45')
+        prepare.tap()
         expect(page.locator('#sales-review-title')).to_be_visible()
         expect(download).to_be_disabled()
         page.locator('#sales-context-reason').fill('Synthetic source context reviewed for this fixture')
@@ -123,12 +125,9 @@ def run():
         cells = json.loads(subprocess.check_output(['node', '-e', "const x=require('xlsx');const w=x.readFile(process.argv[1]);const s=w.Sheets.DATAINPUT;console.log(JSON.stringify(Object.fromEntries(['B1','C4','C8','C9','C13','C18','C23'].map(k=>[k,s[k]?.v]))))", str(Path(temp) / 'sales.xlsx')], cwd=ROOT))
         assert cells == {'B1': 'Original preparer', 'C4': 123.45, 'C8': 1234.56, 'C9': 234.56, 'C13': 1000, 'C18': 500, 'C23': 53.63}, cells
         # Hours errors preserve metadata, filename, and source values across tabs/locales.
-        page.locator('#tab-hours').tap()
+        steps.start(page, 'hours', 'Hours preparer', 'CR2', '2026-10-01', '2026-10-31')
         hours = page.locator('#panel-hours')
         hdownload = hours.locator('#hc-download')
-        page.locator('#hc-location').select_option(index=2)
-        page.locator('#hc-start').fill('2026-10-01')
-        page.locator('#hc-end').fill('2026-10-31')
         set_source(page, '#hc-file', source('badHours', 'bad-hours.csv'))
         expect(page.locator('#hc-file-feedback')).to_contain_text('Registro CSV 2')
         expect(page.locator('#hc-file-feedback')).to_contain_text('Registro CSV 3')
@@ -137,9 +136,9 @@ def run():
         page.get_by_role('button', name='English', exact=True).tap()
         expect(page.locator('#hc-file-feedback')).to_contain_text('CSV record 2')
         expect(page.locator('#hc-start')).to_have_value('2026-10-01')
-        page.locator('#tab-sales').tap()
+        steps.tab(page, 'cash-out'); steps.reopen(page, 'sales')
         expect(page.locator('#sc-first')).to_have_value('Original preparer')
-        page.locator('#tab-hours').tap()
+        steps.reopen(page, 'hours')
         assert page.locator('#hc-file').evaluate('(el) => el.files[0].name') == 'bad-hours.csv'
         set_source(page, '#hc-file', {'name': 'wrong.csv', 'mimeType': 'text/csv', 'buffer': b'date,sales\n2026-10-20,5'})
         expect(page.locator('#hc-file-feedback')).to_contain_text('not the expected')

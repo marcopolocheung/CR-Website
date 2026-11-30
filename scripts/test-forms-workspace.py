@@ -299,7 +299,7 @@ with sync_playwright() as p:
     nav(page, 'blank'); expect(library(page, 'blank')).to_be_visible()
     page.go_back(); expect(library(page, 'saved')).to_be_visible()
     page.go_forward(); expect(library(page, 'blank')).to_be_visible()
-    page.locator('[data-forms-return-draft]').click()
+    page.locator('[data-still-open]').click(); page.locator('[data-still-open-item=form]').click()
     expect(field(page, 'incident')).to_have_value('Retained raw 3/4 text\nSecond line')
     assert drafts(page) == before and len(state['writes']) == puts
     note('Active draft values and byte-identical device copies survive library navigation, Back/Forward and Return to draft without POSTs')
@@ -381,7 +381,7 @@ with sync_playwright() as p:
     note('Late record detail response cannot hijack a newer library selection')
 
     # Responsive views/editor/review, keyboard targets and language preservation.
-    page.locator('[data-forms-return-draft]').click()
+    page.locator('[data-still-open]').click(); page.locator('[data-still-open-item=form]').click()
     page.get_by_role('button', name='Edit answers', exact=True).first.click()
     for width, label in ((1440, 'desktop'), (768, 'tablet'), (390, 'phone'), (320, 'spanish-enlarged')):
         page.set_viewport_size({'width': width, 'height': 1000})
@@ -391,7 +391,7 @@ with sync_playwright() as p:
             nav(page, name)
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), (width, name)
             page.evaluate('window.scrollTo(0,0)'); page.screenshot(path=str(ART/(name+'-'+label+'.png')), full_page=True)
-        page.locator('[data-forms-return-draft]').click()
+        page.locator('[data-still-open]').click(); page.locator('[data-still-open-item=form]').click()
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), (width, 'editor')
         page.evaluate('window.scrollTo(0,0)'); page.screenshot(path=str(ART/('editor-'+label+'.png')), full_page=True)
     page.evaluate('document.documentElement.style.fontSize="16px"');page.get_by_role('button', name='English', exact=True).click()
@@ -445,7 +445,7 @@ with sync_playwright() as p:
     state['auth']=True;state['save_mode']='ok';unlock(page)
     held[0].fulfill(status=201,json=held[2],headers=cors)
     page.wait_for_timeout(100)
-    page.locator('[data-forms-return-draft]').click()
+    page.locator('[data-still-open]').click(); page.locator('[data-still-open-item=form]').click()
     expect(page.locator('[data-form-review]')).to_contain_text('Guarded employee')
     own=[json.loads(raw) for raw in drafts(page).values() if json.loads(raw)['preparer']=='Request guard manager']
     assert own and all(draft['payload']['savedId'] is None for draft in own)
@@ -458,11 +458,11 @@ with sync_playwright() as p:
     new_form(page,'write-up');field(page,'employee').fill('Repeat acknowledgement');review(page)
     page.get_by_role('button',name='Save form',exact=True).click();expect(page.locator('[data-form-record]')).to_contain_text('Repeat acknowledgement')
     first_id=page.locator('[data-form-record]').get_attribute('data-form-record-id')
-    page.locator('[data-forms-return-draft]').click()
+    page.locator('[data-still-open]').click(); page.locator('[data-still-open-item=form]').click()
     page.get_by_role('button',name='Edit as a new form',exact=True).click();review(page)
     page.get_by_role('button',name='Save form',exact=True).click();expect(page.locator('[data-form-record]')).to_contain_text('Repeat acknowledgement')
     expect(page.locator('[data-form-record]')).not_to_have_attribute('data-form-record-id',first_id)
-    page.locator('[data-forms-return-draft]').click()
+    page.locator('[data-still-open]').click(); page.locator('[data-still-open-item=form]').click()
     expect(page.get_by_role('button',name='Save form',exact=True)).to_be_disabled()
     expect(page.get_by_role('button',name='Edit as a new form',exact=True)).to_be_visible()
     assert len([write for write in state['writes'] if write['method']=='POST'])==2

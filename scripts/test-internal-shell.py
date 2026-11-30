@@ -9,6 +9,7 @@ import subprocess
 from pathlib import Path
 from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
+import cash_sheet_steps as steps
 from pypdf import PdfReader
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -35,13 +36,16 @@ def open_sales(page):
     page.wait_for_load_state('networkidle')
     page.locator('[data-internal-workspace=reports] a[href$="#sales"]').click()
     expect(page).to_have_url(re.compile('/internal/bookkeeping#sales$'))
-    expect(page.locator('#tab-sales')).to_have_attribute('aria-selected','true')
+    expect(page.locator('#sheet-name').or_(page.locator('#sc-first')).filter(visible=True).first).to_be_visible()
 def selected(page, item): expect(nav(page,item)).to_have_attribute('aria-current','page')
 def context_line(page): return page.locator('[data-shell-context]')
 def aligned(page,item):
     page.wait_for_timeout(280)
     a=nav(page,item).bounding_box();b=page.locator('[data-shell-chrome] [data-nav-surface]').bounding_box()
     assert a and b and all(abs(a[k]-b[k])<1.5 for k in ('x','y','width','height')), (a,b)
+def start_cash(page):
+    steps.start(page,'cash-out','Shell fixture','CR2','2026-11-11',token=TOKEN)
+    page.locator('#am-0-name').fill('Synthetic CR2 cashier');page.locator('#am-0-10000').fill('3')
 def unlock(page):
     page.locator('#cashout-code').fill(TOKEN);page.get_by_role('button',name='Unlock',exact=True).click()
 
@@ -79,8 +83,8 @@ with sync_playwright() as p:
         page.wait_for_load_state('networkidle')
         if '/internal' in path: expect(page.locator('[data-shell-ready=true]')).to_be_visible()
     ctx,page=workspace()
-    routes=[('/internal','dashboard'),('/internal/bookkeeping','cash'),('/internal/bookkeeping/#sales','reports'),
-            ('/internal/bookkeeping.html#hours','reports'),('/internal/bookkeeping#comparison','reports'),
+    routes=[('/internal','dashboard'),('/internal/bookkeeping','cash'),('/internal/bookkeeping/#sales','cash'),
+            ('/internal/bookkeeping.html#hours','cash'),('/internal/bookkeeping#comparison','cash'),
             ('/internal/inventory','inventory'),('/internal/forms','forms'),('/internal/qr-generator',None),('/internal/ui-gallery',None)]
     for path,current in routes:
         visit(page,path)
@@ -115,33 +119,30 @@ with sync_playwright() as p:
     for variant in ('/internal/bookkeeping','/internal/bookkeeping/','/internal/bookkeeping.html'):
         ctx,page=workspace();visit(page,variant)
         page.evaluate('(raw)=>localStorage.setItem("cr-cash-out",raw)',LEGACY)
-        unlock(page);page.locator('#cashout-store').select_option('CR2');page.locator('#cashout-date').fill('2026-11-11');page.locator('#draft-preparer').fill('Shell fixture')
-        page.get_by_role('button',name='Start new draft',exact=True).click()
-        page.locator('#am-0-name').fill('Synthetic CR2 cashier');page.locator('#am-0-10000').fill('3')
+        start_cash(page)
         expect(context_line(page)).to_contain_text('CR2');expect(context_line(page)).to_contain_text('2026-11-11')
         page.evaluate('window.shellMountedSentinel="retained"')
         nav(page,'reports').hover();aligned(page,'reports');selected(page,'cash')
-        open_sales(page);selected(page,'reports')
+        open_sales(page);selected(page,'cash');steps.fill_start(page,'Sales fixture','CR3','2026-11-10')
         assert page.evaluate('window.shellMountedSentinel')=='retained',variant
-        page.go_back();page.wait_for_url(re.compile('/internal/reports$'));page.go_back();selected(page,'cash');expect(page.locator('#tab-cash-out')).to_have_attribute('aria-selected','true')
-        page.go_forward();page.wait_for_url(re.compile('/internal/reports$'));page.go_forward();selected(page,'reports');expect(page.locator('#tab-sales')).to_have_attribute('aria-selected','true')
+        page.go_back();page.wait_for_url(re.compile('/internal/reports$'));page.go_back();selected(page,'cash');expect(page.locator('#am-0-name')).to_have_value('Synthetic CR2 cashier');expect(page.locator('#am-0-name')).to_be_visible()
+        page.go_forward();page.wait_for_url(re.compile('/internal/reports$'));page.go_forward();selected(page,'cash');expect(page.locator('#sc-first')).to_be_visible()
         page.get_by_role('link',name='Skip to workspace',exact=True).focus();page.keyboard.press('Enter')
-        expect(page.locator('#internal-workspace')).to_be_focused();selected(page,'reports')
-        page.locator('#sc-location').select_option(index=1);page.locator('#sc-date').fill('2026-11-10');page.locator('#sc-first').fill('Sales fixture')
+        expect(page.locator('#internal-workspace')).to_be_focused();selected(page,'cash')
+        page.locator('#sc-first').fill('Sales fixture')
         expect(context_line(page)).to_contain_text('CR3');expect(context_line(page)).to_contain_text('2026-11-10')
-        page.locator('#tab-hours').click();selected(page,'reports')
-        page.locator('#hc-location').select_option(index=2);page.locator('#hc-start').fill('2026-11-01');page.locator('#hc-end').fill('2026-11-30')
+        steps.start(page,'hours','Hours fixture','CR2','2026-11-01','2026-11-30');selected(page,'cash')
         page.locator('#hc-file').set_input_files({'name':'synthetic-hours.csv','mimeType':'text/csv','buffer':b'Employee External Id,Employee,Job Title,In Date,Out Date,Total Hours,Regular Hours,Overtime Hours\ne1,Fixture,Cook,11/11/2026 08:00 AM,11/11/2026 04:00 PM,8,8,0\n'})
         page.evaluate('window.shellOriginalFile=document.querySelector("#hc-file").files[0]')
         expect(context_line(page)).to_contain_text('CR2');expect(context_line(page)).to_contain_text('2026-11-30')
-        nav(page,'cash').click();selected(page,'cash');expect(page.locator('#am-0-name')).to_have_value('Synthetic CR2 cashier');expect(page.locator('#am-0-10000')).to_have_value('3')
+        nav(page,'cash').click();selected(page,'cash');expect(page.locator('[data-cash-library=sheets]')).to_be_visible();steps.reopen(page,'cash-out');expect(page.locator('#am-0-name')).to_have_value('Synthetic CR2 cashier');expect(page.locator('#am-0-10000')).to_have_value('3')
         open_sales(page);expect(page.locator('#sc-first')).to_have_value('Sales fixture')
-        page.locator('#tab-hours').click();assert page.locator('#hc-file').evaluate('e=>e.files[0].name')=='synthetic-hours.csv'
+        steps.reopen(page,'hours');assert page.locator('#hc-file').evaluate('e=>e.files[0].name')=='synthetic-hours.csv'
         assert page.evaluate('window.shellOriginalFile===document.querySelector("#hc-file").files[0]')
         assert page.evaluate('window.shellMountedSentinel')=='retained'
         # Step 14 moved Schedule inside the shell: opening it is not a departure, so no dialog, and mounted work survives the round trip.
         nav(page,'schedule').click();selected(page,'schedule');expect(page.get_by_role('dialog')).to_have_count(0)
-        page.go_back();selected(page,'reports');expect(page.locator('#hc-start')).to_have_value('2026-11-01')
+        page.go_back();selected(page,'cash');expect(page.locator('#hc-start')).to_have_value('2026-11-01');expect(page.locator('#hc-start')).to_be_visible()
         assert page.evaluate('window.shellOriginalFile===document.querySelector("#hc-file").files[0]')
         record(variant,'Native same-document Cash/Reports links preserve mounted cash/sales/hours fields and File object; legacy tabs synchronize selected nav/context; opening Schedule inside the shell and returning preserves edits without a departure dialog')
         if variant.endswith('.html'):
@@ -149,20 +150,16 @@ with sync_playwright() as p:
             # rather than claiming incomplete sales/hours inputs are recoverable.
             ctx.close();ctx,page=workspace();visit(page,variant)
             page.evaluate('(raw)=>localStorage.setItem("cr-cash-out",raw)',LEGACY)
-            unlock(page);page.locator('#cashout-store').select_option('CR2');page.locator('#cashout-date').fill('2026-11-11');page.locator('#draft-preparer').fill('Shell fixture')
-            page.get_by_role('button',name='Start new draft',exact=True).click()
-            page.locator('#am-0-name').fill('Synthetic CR2 cashier');page.locator('#am-0-10000').fill('3')
-            nav(page,'cash').click();shot(page,'cash-cr2-desktop')
+            start_cash(page)
+            nav(page,'cash').click();steps.reopen(page,'cash-out');shot(page,'cash-cr2-desktop')
             # Existing cash handoff refuses to lock if device persistence fails.
             page.evaluate('() => {window.shellOriginalSet=Storage.prototype.setItem;Storage.prototype.setItem=function(){throw new DOMException("Synthetic quota","QuotaExceededError")}}')
             page.locator('[data-shell-lock]').click();expect(page.locator('#am-0-10000')).to_have_value('3');expect(page.locator('[data-shell-lock]')).to_be_enabled()
-            page.locator('[data-cash-context]').evaluate('(e) => e.open = true')
             expect(page.get_by_text('Draft storage is unavailable.',exact=False)).to_be_visible()
             page.evaluate('() => {Storage.prototype.setItem=window.shellOriginalSet}')
-            page.locator('[data-shell-lock]').click();expect(page.locator('#cashout-code')).to_be_visible();expect(page.locator('[data-shell-lock]')).to_be_disabled()
-            unlock(page);expect(page.locator('#draft-preparer')).to_be_visible()
-            source=page.locator('li').filter(has=page.get_by_text('Preparer: Shell fixture',exact=True))
-            source.get_by_role('button',name='Resume as a copy',exact=True).click();expect(page.locator('#am-0-10000')).to_have_value('3')
+            page.locator('[data-shell-lock]').click();expect(page.locator('[data-shell-lock]')).to_be_disabled();expect(page.locator('#cashout-editor')).to_have_count(0)
+            steps.tab(page,'saved');expect(page.locator('[data-cash-row]')).to_have_count(0);steps.code(page,TOKEN)
+            steps.resume_count(page,'Shell fixture','Shell resumed');expect(page.locator('#am-0-10000')).to_have_value('3')
             record('local cash lock','Header delegates existing Save draft and lock; quota failure retains active editor/access, successful handoff preserves original draft, explicit resume restores count; shared session cleared after all device checkpoints succeed')
             page.get_by_role('button',name='Español',exact=True).click()
             expect(page.locator('#am-0-name')).to_have_value('Synthetic CR2 cashier');expect(context_line(page)).to_contain_text('CR2')

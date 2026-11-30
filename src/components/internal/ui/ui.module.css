@@ -11,6 +11,16 @@
   --cr-muted: #525252;
   --cr-line: #d4d4d4;
   --cr-control: #737373;
+  --cr-over: #14602c;
+  --cr-over-wash: #dcf3e2;
+  --cr-under: #9f0712;
+  --cr-under-wash: #fde3e1;
+  --cr-am: #f2b632;
+  --cr-am-ink: #3d2b00;
+  --cr-am-wash: #fff4d6;
+  --cr-pm: #17305c;
+  --cr-pm-ink: #fff;
+  --cr-pm-wash: #dfe8f7;
   --cr-file-pdf: #b3261e;
   --cr-file-word: #1a5fb4;
   --cr-file-excel: #1b7a43;

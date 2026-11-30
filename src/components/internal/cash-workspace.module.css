@@ -11,7 +11,7 @@
 .heading h2 { font-family: var(--cr-display); font-size: 32px; font-weight: 700; }
 .tools { min-width: 0; }
 .toolActions { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 0; }
-.toolActions button, .toastFill, .keypadButton, .save, .shiftChoices button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; border: 1px solid var(--cr-control); background: white; padding: 8px 12px; font-size: 16px; }
+.toolActions button, .toastFill, .save, .shiftChoices button { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 48px; border: 1px solid var(--cr-control); background: white; padding: 8px 12px; font-size: 16px; }
 .save { background: var(--cr-red); color: white; border-color: var(--cr-red); font-weight: 600; flex-shrink: 0; }
 .save:disabled, .toastFill:disabled, .toolActions button:disabled { opacity: .55; }
 .finishRow { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
@@ -22,7 +22,6 @@
 .feedbackRow { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px; margin-top: 8px; }
 .feedbackRow > div { min-width: 0; flex: 1 1 240px; }
 .feedbackRow p { overflow-wrap: anywhere; }
-.keypadButton { font-size: 14px; }
 .drawerPicker { display: flex; flex-direction: column; gap: 12px; margin: 20px 0; }
 .shiftChoices { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .shiftChoices > span { min-width: 32px; font-weight: 700; }

@@ -3,7 +3,8 @@ import copy,hashlib,json,subprocess,sys
 from pathlib import Path
 from urllib.parse import urlparse,parse_qs
 from playwright.sync_api import sync_playwright,expect
-from import_browser_helpers import hours_stage,hours_review,hours_report,hours_copies
+import cash_sheet_steps as steps
+from import_browser_helpers import hours_stage,hours_review,hours_report
 BASE=sys.argv[1];assert urlparse(BASE).hostname in ('127.0.0.1','localhost')
 ROOT=Path(__file__).resolve().parent.parent;ART=ROOT/'docs/internal-tools-overhaul/evidence/step-10/screens';ART.mkdir(parents=True,exist_ok=True)
 fixtures=json.loads(subprocess.check_output(['node','--import','jiti/register','scripts/create-history-hub-fixtures.ts'],cwd=ROOT))
@@ -40,10 +41,12 @@ with sync_playwright() as p:
  context.route('**/*',guard);context.route('http://127.0.0.1:8787/**',api)
  page=context.new_page();page.on('pageerror',lambda e:errors.append(str(e)));page.on('dialog',lambda d:d.accept() if d.type=='beforeunload' else d.dismiss())
  def unlock():
-  page.locator('#cashout-code:visible, #import-history-code:visible').fill('synthetic-history-hub');page.get_by_role('button',name='Unlock',exact=True).click()
+  steps.code(page,'synthetic-history-hub')
+ def relock_cash():steps.tab(page,'saved');unlock();expect(page.locator('[data-shell-lock]')).to_be_enabled()
  def hub_link():
-  hours_copies(page)
-  page.locator('#panel-hours').get_by_role('link',name='Open shared import history',exact=True).click();page.wait_for_url('**/internal/import-history*')
+  # A found report's row links to its details and files.
+  steps.find_report(page,'hours','CR3','2026-10-01','2026-10-31')
+  page.locator('[data-cash-row=hours] a:visible').first.click();page.wait_for_url('**/internal/import-history*')
  def set_preparer(value):
   hours_stage(page,'files');page.locator('#hc-preparer').fill(value);hours_review(page)
  def confirm(yes=True):page.get_by_role('dialog').locator('button').last.click() if yes else page.keyboard.press('Escape')
@@ -51,10 +54,9 @@ with sync_playwright() as p:
   for route in held_directory[:]:route.fulfill(status=401,json={},headers=cors)
   held_directory.clear();mode['directory']='ok';expect(page.locator('[data-shell-lock]')).to_be_disabled()
  def hold_comparison():
-  mode['directory']='hold';page.locator('#tab-comparison').click();page.locator('#comparison-start').fill('2026-10-01');page.locator('#comparison-end').fill('2026-10-31');page.locator('#comparison-load').click()
-  if page.get_by_role('dialog').count() and page.get_by_role('dialog').is_visible():confirm()
+  mode['directory']='hold';steps.start(page,'comparison','Synthetic reviewer','both','2026-10-01','2026-10-31')  # It loads by itself.
   page.wait_for_timeout(100);assert held_directory
-  page.locator('#tab-hours').click()
+  steps.reopen(page,'hours')
  page.goto(BASE+'/internal/import-history/?store=CR3&kind=hours&start=2026-10-01&end=2026-10-31');page.wait_for_load_state('networkidle');unlock()
  page.locator('#import-history-load').click();expect(page.locator('[data-import-record]')).to_have_count(1)
  page.locator('#import-history-more').click();expect(page.locator('[data-import-record]')).to_have_count(2)
@@ -69,7 +71,7 @@ with sync_playwright() as p:
   page.screenshot(path=str(ART/(name+'.png')),full_page=True)
  page.get_by_role('button',name='English',exact=True).click();page.evaluate('document.documentElement.style.fontSize="16px"');page.set_viewport_size({'width':1440,'height':1000})
  page.locator('[data-history=resume]').first.click();confirm(False);expect(page.locator('#import-history-load')).to_be_visible()
- page.locator('[data-history=resume]').first.click();confirm();expect(page.locator('#tab-hours')).to_have_attribute('aria-selected','true');expect(page.locator('#hours-reviewed')).not_to_be_checked()
+ page.locator('[data-history=resume]').first.click();confirm();expect(page.locator('[data-hours-page]')).to_be_visible();expect(page.locator('#hours-reviewed')).not_to_be_checked()
  assert page.locator('#hc-file').evaluate('(e)=>e.files.length')==0
  set_preparer('Existing device editor');page.locator('#hours-reviewed').check()
  hours_report(page)
@@ -100,17 +102,17 @@ with sync_playwright() as p:
  page.get_by_role('link',name='Reports',exact=True).click();page.get_by_role('link',name='Employee hours',exact=True).click();set_preparer('Synthetic reviewer');page.locator('#hours-reviewed').check()
  hours_report(page)
  with page.expect_download():page.locator('#hc-download').click()
- history=page.locator('#panel-hours').get_by_role('region',name='Shared import history',exact=True)
- history.locator('[data-history=save]').click();expect(history).to_contain_text('already recorded');count=len(posts)
+ history=page.locator('#panel-hours').locator('section[aria-label="Save this report"]')
+ history.locator('[data-history=save]').click();expect(history).to_contain_text('already saved');count=len(posts)
  hold_comparison();history.locator('[data-history=reprocess]').click();expire_comparison();confirm();assert len(posts)==count
- page.locator('#tab-cash-out').click();unlock();expect(page.locator('[data-shell-lock]')).to_be_enabled();page.locator('#tab-hours').click()
+ relock_cash();steps.reopen(page,'hours')
  # Hold identity hashing, expire and reauthenticate with the same code, then release it.
  hold_comparison();page.evaluate("""() => {window.originalDigest=crypto.subtle.digest.bind(crypto.subtle);crypto.subtle.digest=(...args)=>new Promise(resolve=>{window.releaseIdentity=()=>resolve(window.originalDigest(...args))})}""")
  history.locator('[data-history=save]').click();page.wait_for_function('!!window.releaseIdentity');count=len(posts);expire_comparison()
- page.locator('#tab-cash-out').click();unlock();page.locator('#tab-hours').click();page.evaluate('() => {window.releaseIdentity();crypto.subtle.digest=window.originalDigest}');page.wait_for_timeout(100);assert len(posts)==count
+ relock_cash();steps.reopen(page,'hours');page.evaluate('() => {window.releaseIdentity();crypto.subtle.digest=window.originalDigest}');page.wait_for_timeout(100);assert len(posts)==count
  # Exact sales filter and matching converter resume remain compatible on this independent branch.
  hub_link();page.locator('#import-history-store').select_option('CR3');page.locator('#import-history-kind').select_option('sales');page.locator('#import-history-start').fill('2026-10-20');page.locator('#import-history-load').click();expect(page.locator('[data-import-record]')).to_have_count(1)
- page.locator('[data-history=resume]').click();confirm();expect(page.locator('#tab-sales')).to_have_attribute('aria-selected','true');expect(page.locator('#sales-reviewed')).not_to_be_checked();assert page.locator('#sc-file-general').evaluate('(e)=>e.files.length')==0
+ page.locator('[data-history=resume]').click();confirm();expect(page.locator('[data-sales-page]')).to_be_visible();expect(page.locator('#sales-reviewed')).not_to_be_checked();assert page.locator('#sc-file-general').evaluate('(e)=>e.files.length')==0
  assert json.dumps(original,sort_keys=True)==json.dumps(fixtures['CR3']['imports'][0],sort_keys=True)
  assert 'synthetic-history-hub' not in page.evaluate('JSON.stringify(localStorage)')
  from urllib.request import urlopen

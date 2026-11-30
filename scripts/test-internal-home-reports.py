@@ -11,6 +11,7 @@ import re
 import subprocess
 from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import sync_playwright, expect
+import cash_sheet_steps as steps
 from pypdf import PdfReader
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -41,10 +42,10 @@ def shot(page, name):
     path = args.artifacts / (name + '.png')
     page.screenshot(path=str(path), full_page=True)
     screenshots.append({'file': path.name, 'viewport': page.viewport_size, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()})
+SHEETS = {'sales': 'Daily sales report', 'hours': 'Employee hours', 'comparison': 'Scheduled vs actual'}
 def unlock(page):
     page.wait_for_load_state('networkidle')
-    visible(page, '#cashout-code').fill(TOKEN)
-    page.get_by_role('button', name='Unlock', exact=True).click()
+    box = visible(page, '#cashout-code'); box.fill(TOKEN); box.press('Enter')  # The assistant has its own Unlock button.
     expect(visible(page, '#cashout-code')).to_have_count(0)
 def tile_value(page, label, value):
     tile = reports(page).get_by_text(label, exact=True).locator('..')
@@ -111,10 +112,14 @@ with sync_playwright() as p:
         if keyboard: nav(page, item).focus(); page.keyboard.press('Enter')
         else: nav(page, item).click()
         selected(page, item)
-    def import_link(page, tab):
+    def import_link(page, tab, keep=False):
         reports(page).locator('a[href$="#' + tab + '"]').click()
-        expect(page.locator('#tab-' + tab)).to_have_attribute('aria-selected', 'true')
-        selected(page, 'reports')
+        # The link opens that sheet, or its start box when none is open. Cash is the highlighted tool.
+        selected(page, 'cash'); expect(page).to_have_url(re.compile('#' + tab + '$'))
+        expect(page.get_by_role('dialog', name=SHEETS[tab]).or_(visible(page, '[data-cash-panel=' + tab + ']')).first).to_be_visible()
+        if page.locator('#sheet-name').count() or page.get_by_role('dialog', name=SHEETS[tab]).count():
+            if keep: steps.fill_start(page, 'Step05 import fixture', 'CR2', '2026-11-01', '2026-11-30')
+            else: page.keyboard.press('Escape'); expect(page.get_by_role('dialog')).to_have_count(0)
 
     # Home is useful before authentication and makes no history/service read.
     ctx, page, mode = browser_workspace()
@@ -207,31 +212,27 @@ with sync_playwright() as p:
 
     # All visited editors survive round trips through both new destinations.
     ctx, page, mode = browser_workspace(375, True)
-    visit(page, '/internal/bookkeeping#cash-out'); unlock(page)
-    visible(page, '#cashout-store').select_option('CR2'); visible(page, '#cashout-date').fill('2026-11-12')
-    visible(page, '#draft-preparer').fill('Step05 cash fixture')
-    page.get_by_role('button', name='Start new draft', exact=True).click()
+    visit(page, '/internal/bookkeeping#cash-out')
+    steps.start(page, 'cash-out', 'Step05 cash fixture', 'CR2', '2026-11-12', token=TOKEN)
     visible(page, '#am-0-name').fill('Cash retained through Home and Reports'); visible(page, '#am-0-10000').fill('3')
     page.evaluate('window.step05Document = "same-document"')
-    go(page, 'dashboard'); go(page, 'reports'); import_link(page, 'hours')
-    visible(page, '#hc-location').select_option(index=2)
-    visible(page, '#hc-start').fill('2026-11-01'); visible(page, '#hc-end').fill('2026-11-30')
+    go(page, 'dashboard'); go(page, 'reports'); import_link(page, 'hours', keep=True)
     visible(page, '#hc-file').set_input_files({'name': 'step05-hours.csv', 'mimeType': 'text/csv', 'buffer': HOURS})
     page.evaluate('window.step05File = document.querySelector("#hc-file").files[0]')
     go(page, 'forms')
-    page.get_by_role('button', name='New write-up', exact=True).click()
+    page.get_by_role('button', name='New form', exact=True).click(); page.locator('[data-forms-new-type=write-up]').click()
     visible(page, '#form-draft-store').select_option('CR3'); visible(page, '#form-draft-date').fill('2026-11-11')
     visible(page, '#form-draft-preparer').fill('Step05 form fixture')
     page.get_by_role('button', name='Start new draft', exact=True).click()
-    page.get_by_label('Incident Descriptions', exact=True).fill('Form narrative remains through new Home and Reports')
-    go(page, 'dashboard'); go(page, 'reports'); go(page, 'cash')
+    page.locator('[data-form-editor] #form-field-incident').fill('Form narrative remains through new Home and Reports')
+    go(page, 'dashboard'); go(page, 'reports'); go(page, 'cash'); steps.reopen(page, 'cash-out')
     expect(visible(page, '#am-0-name')).to_have_value('Cash retained through Home and Reports')
     expect(visible(page, '#am-0-10000')).to_have_value('3')
     go(page, 'dashboard'); go(page, 'reports'); import_link(page, 'hours')
     expect(visible(page, '#hc-start')).to_have_value('2026-11-01')
     assert page.evaluate('window.step05File === document.querySelector("#hc-file").files[0]')
     go(page, 'forms')
-    expect(page.get_by_label('Incident Descriptions', exact=True)).to_have_value('Form narrative remains through new Home and Reports')
+    expect(page.locator('[data-form-editor] #form-field-incident')).to_have_value('Form narrative remains through new Home and Reports')
     assert page.evaluate('window.step05Document') == 'same-document'
     assert mode['verify_count'] == 1
     assert TOKEN not in page.evaluate('JSON.stringify({...localStorage,...sessionStorage})')
@@ -277,12 +278,12 @@ with sync_playwright() as p:
     ctx, page, mode = browser_workspace()
     for path, expected in [('/internal', 'dashboard'), ('/internal/', 'dashboard'), ('/internal.html', 'dashboard'),
                            ('/internal/reports', 'reports'), ('/internal/reports/', 'reports'), ('/internal/reports.html', 'reports'),
-                           ('/internal/bookkeeping#cash-out', 'cash'), ('/internal/bookkeeping/#sales', 'reports'),
-                           ('/internal/bookkeeping.html#hours', 'reports'), ('/internal/bookkeeping#comparison', 'reports')]:
+                           ('/internal/bookkeeping#cash-out', 'cash'), ('/internal/bookkeeping/#sales', 'cash'),
+                           ('/internal/bookkeeping.html#hours', 'cash'), ('/internal/bookkeeping#comparison', 'cash')]:
         visit(page, path); selected(page, expected)
         if '#sales' in path or '#hours' in path or '#comparison' in path:
             tab = path.split('#')[1]
-            expect(page.locator('#tab-' + tab)).to_have_attribute('aria-selected', 'true')
+            expect(page.get_by_role('dialog', name=SHEETS[tab])).to_be_visible()
         expect(nav(page, 'reports')).to_have_attribute('href', args.prefix + '/internal/reports')
     record('direct aliases and compatibility', 'Home/Reports slash and HTML aliases plus old cash/sales/hours/comparison deep links land correctly; shell Reports consistently points to new hub')
     browser_version = browser.version; ctx.close(); browser.close()

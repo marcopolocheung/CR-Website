@@ -11,6 +11,7 @@ const paths = {
   arrow: <path d="M4 12h16M14 6l6 6-6 6" />,
   store: <path d="M3 9 5 3h14l2 6M3 9v3a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0V9M5 15v6h14v-6M10 21v-5h4v5" />,
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
+  bell: <path d="M6 17V11a6 6 0 0 1 12 0v6l2 2H4zM10 22h4M12 2v3" />,
   check: <path d="M5 12l4 4L19 6" />,
   warning: <path d="m12 3 10 18H2zM12 9v4M12 17h.01" />,
   close: <path d="M6 6l12 12M18 6 6 18" />,

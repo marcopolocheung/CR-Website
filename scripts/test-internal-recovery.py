@@ -3,6 +3,7 @@ import json
 import sys
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect, Error
+import cash_sheet_steps as steps
 
 base=sys.argv[1] if len(sys.argv)>1 else 'http://127.0.0.1:3017'
 assert urlparse(base).hostname in ('127.0.0.1','localhost')
@@ -127,15 +128,15 @@ with sync_playwright() as p:
     page.get_by_role('link',name='Recovery navigation fixture',exact=True).click()
     page.wait_for_url(lambda url: urlparse(url).path.rstrip('/') == '')
     # Cash-out retains an in-memory copy through auth failure even when device writes fail.
-    page.goto(base+'/internal/bookkeeping/');page.wait_for_load_state('networkidle');unlock()
-    page.locator('#draft-preparer').fill('Recovery preparer');page.get_by_role('button',name='Start new draft',exact=True).click()
+    page.goto(base+'/internal/bookkeeping/');page.wait_for_load_state('networkidle')
+    steps.start(page,'cash-out','Recovery preparer','CR3','2026-10-20',token=TOKEN)
     page.evaluate('() => { Storage.prototype.setItem=function(){throw new DOMException("quota","QuotaExceededError")} }')
     cashier=page.get_by_label('Cashier name',exact=True).first
     cashier.fill('Keep after auth and quota')
     expect(page.locator('[data-save-state]')).to_have_attribute('data-save-state','failed')
-    mode['cash_write']='auth';page.get_by_role('button',name='Save day',exact=True).click()
+    mode['cash_write']='auth';steps.save_day(page)
     expect(page.locator('#cashout-code')).to_be_visible();expect(cashier).not_to_be_visible()
-    mode['cash_write']='success';unlock()
+    mode['cash_write']='success';unlock();steps.edit(page)
     expect(cashier).to_have_value('Keep after auth and quota')
     assert TOKEN not in page.evaluate('JSON.stringify({...localStorage,...sessionStorage})')
     assert not errors,'\n'.join(errors)

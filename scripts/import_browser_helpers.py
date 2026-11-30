@@ -1,5 +1,21 @@
 """Shared acceptance helpers for explicit source-replacement confirmation."""
+import re
 from playwright.sync_api import expect
+import cash_sheet_steps as steps
+
+STAGES = ['files', 'review', 'report']
+BACK = {'review': re.compile('^(Edit sheet|Editar hoja)$'), 'report': re.compile('^(Back to Review|Volver a Revisión)$')}
+
+def go_to_stage(page, kind, prefix, stage):
+    """Use the sheet's own Review, Accept, Edit and Back buttons, one step at a time."""
+    sheet = page.locator(f'[data-{kind}-stage]')
+    for _ in STAGES:
+        now = sheet.get_attribute(f'data-{kind}-stage')
+        if now == stage: break
+        if STAGES.index(stage) > STAGES.index(now): page.locator(f'#{prefix}-' + ('prepare' if now == 'files' else 'accept')).click()
+        else: sheet.get_by_role('button', name=BACK[now]).filter(visible=True).click()
+        expect(sheet).not_to_have_attribute(f'data-{kind}-stage', now)
+    expect(sheet).to_have_attribute(f'data-{kind}-stage', stage)
 
 def confirm_replacement(page):
     dialog = page.get_by_role('dialog')
@@ -16,14 +32,13 @@ def set_source(page, selector, payload):
         confirm_replacement(page)
 
 def hours_stage(page, stage):
-    page.locator(f'[data-hours-go="{stage}"]').click()
-    expect(page.locator('[data-hours-stage]')).to_have_attribute('data-hours-stage', stage)
+    go_to_stage(page, 'hours', 'hc', stage)
 
 def hours_review(page, details=False):
     if page.locator('[data-hours-stage]').count() and page.locator('[data-hours-stage]').get_attribute('data-hours-stage') != 'review':
         page.locator('#hc-prepare').click()
-    if details and page.locator('#hours-source-details').get_attribute('open') is None:
-        page.locator('#hours-source-details > summary').click()
+    if details:
+        steps.show(page, '[data-hours-checks]'); steps.show(page, '#hours-source-details')
 
 def hours_report(page):
     if page.locator('[data-hours-stage]').count() and page.locator('[data-hours-stage]').get_attribute('data-hours-stage') != 'report':
@@ -36,8 +51,7 @@ def hours_copies(page):
         detail.locator(':scope > summary').click()
 
 def sales_stage(page, stage):
-    page.locator(f'[data-sales-go="{stage}"]').click()
-    expect(page.locator('[data-sales-stage]')).to_have_attribute('data-sales-stage', stage)
+    go_to_stage(page, 'sales', 'sc', stage)
 
 def sales_report(page):
     if page.locator('[data-sales-stage]').count() and page.locator('[data-sales-stage]').get_attribute('data-sales-stage') != 'report':

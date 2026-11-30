@@ -83,7 +83,7 @@ with sync_playwright() as p:
     if confirm.is_visible(): confirm.click()
     expect(page.locator('[data-forms-status=draft]')).to_have_attribute('aria-pressed', 'true')
     expect(page.locator('tr[data-form-status=draft]')).to_contain_text('Typed while storage is full')
-    expect(page.locator('[data-forms-return-draft]')).to_have_count(0)
+    expect(page.locator('[data-still-open]')).to_have_count(0)
 
     # The header button asks for the type too, and the device remembers the store but never the name.
     page.get_by_role('button', name='New form', exact=True).click()
@@ -101,7 +101,7 @@ with sync_playwright() as p:
     confirm.click(); expect(dialog).to_be_visible()
     dialog.get_by_role('button', name='Cancel', exact=True).click()
     expect(page.locator('[data-form-editor] #form-field-incident')).to_have_value('Work in progress')
-    tab = page.locator('nav a[href="#saved"]'); tab.click(); page.locator('[data-forms-return-draft]').click()
+    tab = page.locator('nav a[href="#saved"]'); tab.click(); page.locator('[data-still-open]').click(); page.locator('[data-still-open-item=form]').click()
     expect(page.locator('[data-form-editor] #form-field-incident')).to_have_value('Work in progress')
     # Cancel and Escape leave nothing behind.
     count = len(drafts(page))

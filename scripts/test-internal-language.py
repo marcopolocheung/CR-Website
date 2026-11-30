@@ -6,6 +6,7 @@ import json
 import sys
 from urllib.parse import urlparse
 from playwright.sync_api import sync_playwright, expect
+import cash_sheet_steps as steps
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:3017'
 if urlparse(BASE).hostname not in ('127.0.0.1', 'localhost'):
@@ -52,7 +53,8 @@ def run():
         context.route('https://*.workers.dev/**', reject_remote)
         page.goto(BASE + '/internal/bookkeeping/')
         page.wait_for_load_state('networkidle')
-        page.locator('#cashout-code').fill('synthetic-rejected-token')
+        steps.tab(page, 'saved')
+        page.locator('#cash-list-code').fill('synthetic-rejected-token')
         page.get_by_role('button', name='Unlock', exact=True).click()
         expect(page.locator('form [role=alert]')).to_contain_text('not accepted')
         spanish = page.get_by_role('button', name='Español', exact=True)
@@ -61,16 +63,14 @@ def run():
         expect(spanish).to_be_focused()
         expect(spanish).to_have_attribute('aria-pressed', 'true')
         expect(page.locator('form [role=alert]')).to_contain_text('No se aceptó')
-        expect(page.locator('#cashout-code')).to_have_value('synthetic-rejected-token')
-        page.locator('#cashout-code').fill(TOKEN)
+        expect(page.locator('#cash-list-code')).to_have_value('synthetic-rejected-token')
+        page.locator('#cash-list-code').fill(TOKEN)
         page.get_by_role('button', name='Acceder', exact=True).tap()
-        expect(page.locator('#cashout-store')).to_be_visible()
+        expect(page.locator('[data-cash-library=saved]')).to_be_visible()
         page.wait_for_load_state('networkidle')
-        page.locator('#cashout-store').select_option('CR2')
-        page.locator('#cashout-date').fill('2026-10-20')
-        page.locator('#draft-preparer').fill('Original preparer label')
-        page.get_by_role('button', name='Empezar un borrador nuevo', exact=True).click()
-        expect(page.get_by_role('link',name='Días de caja guardados',exact=True)).to_be_visible()
+        expect(page.locator('[data-cash-library=saved] a[href$="/internal/cash-history"]')).to_have_text('Buscar días de caja anteriores')
+        steps.start(page, 'cash-out', 'Original preparer label', 'CR2', '2026-10-20')
+        save_state = page.locator('#cashout-editor [data-save-state]')
         page.get_by_label('Nombre del cajero', exact=True).first.fill('Nombre original')
         page.locator('#am-0-10000').fill('3')
         page.locator('#am-0-toast').fill('123.45')
@@ -78,48 +78,48 @@ def run():
         snapshot = page.evaluate("JSON.stringify(Object.entries(localStorage).filter(([key]) => key.startsWith('cr-internal-draft:')))")
         count_before_switch = len(requests)
         page.get_by_role('button', name='English', exact=True).tap()
-        expect(page.locator('#cashout-store')).to_have_value('CR2')
-        expect(page.locator('#cashout-date')).to_have_value('2026-10-20')
+        expect(page.locator('#cash-store')).to_have_value('CR2')
+        expect(page.locator('#cash-date')).to_have_value('2026-10-20')
         expect(page.get_by_label('Cashier name', exact=True).first).to_have_value('Nombre original')
         expect(page.locator('#am-0-toast')).to_have_value('123.45')
         assert page.evaluate("JSON.stringify(Object.entries(localStorage).filter(([key]) => key.startsWith('cr-internal-draft:')))") == snapshot
         assert len(requests) == count_before_switch, 'Language switch must not refetch/remount the cash sheet'
         mode['hold'] = True
-        page.get_by_role('button', name='Save day', exact=True).click()
-        expect(page.get_by_role('status')).to_contain_text('Sending')
+        steps.save_day(page)
+        expect(save_state).to_contain_text('Sending')
         page.get_by_role('button', name='Español', exact=True).tap()
-        expect(page.get_by_role('status')).to_contain_text('Enviando')
+        expect(save_state).to_contain_text('Enviando')
         assert pending, 'Expected held local save request'
         held, headers = pending.pop()
         mode['hold'] = False
         held.fulfill(status=200, json={'ok': True}, headers=headers)
-        expect(page.get_by_role('status')).to_contain_text('Guardado en el servidor: CR2 2026-10-20')
+        expect(save_state).to_contain_text('Guardado en el servidor: CR2 2026-10-20')
         page.get_by_role('button', name='English', exact=True).click()
-        expect(page.get_by_role('status')).to_contain_text('Saved to server: CR2 2026-10-20')
+        expect(save_state).to_contain_text('Saved to server: CR2 2026-10-20')
         assert saves[-1]['url'].endswith('/api/cashout/CR2/2026-10-20')
         assert saves[-1]['body']['sheet']['am'][0]['name'] == 'Nombre original'
         page.get_by_role('button', name='Español', exact=True).tap()
-        expect(page.get_by_role('status')).to_contain_text('Guardado en el servidor: CR2 2026-10-20')
+        expect(save_state).to_contain_text('Guardado en el servidor: CR2 2026-10-20')
         # Same mounted converter panels and values survive tab/language changes.
-        page.locator('#tab-sales').click()
+        steps.start(page, 'sales', 'Original', 'CR2', '2026-10-20')
         page.locator('#sc-first').fill('Original preparer')
         page.get_by_role('button', name='English', exact=True).click()
-        expect(page.locator('#tab-sales')).to_have_attribute('aria-selected', 'true')
+        expect(page.locator('#sc-first')).to_be_visible()
         expect(page.locator('#sc-first')).to_have_value('Original preparer')
-        page.locator('#tab-hours').click()
-        page.locator('#hc-start').fill('2026-10-01')
+        steps.start(page, 'hours', 'Original', 'CR2', '2026-10-01', '2026-10-31')
         page.locator('#hc-file').set_input_files({'name': 'fixture.csv', 'mimeType': 'text/csv', 'buffer': b'fixture,only\n'})
         page.get_by_role('button', name='Español', exact=True).tap()
-        expect(page.locator('#tab-hours')).to_have_attribute('aria-selected', 'true')
+        expect(page.locator('#hc-start')).to_be_visible()
         expect(page.locator('#hc-start')).to_have_value('2026-10-01')
         assert page.locator('#hc-file').evaluate('(element) => element.files[0].name') == 'fixture.csv'
-        page.locator('#tab-cash-out').click()
-        expect(page.locator('#am-0-toast')).to_have_value('123.45')
+        steps.reopen(page, 'cash-out')
+        expect(page.locator('#am-0-toast')).to_have_text('123.45')
         mode['fail'] = True
         page.get_by_role('button', name='Guardar día', exact=True).click()
-        expect(page.get_by_role('status')).to_contain_text('Se bloqueó el reemplazo')
+        expect(save_state).to_contain_text('Se bloqueó el reemplazo')
         page.get_by_role('button', name='English', exact=True).click()
-        expect(page.get_by_role('status')).to_contain_text('Replacement is blocked')
+        expect(save_state).to_contain_text('Replacement is blocked')
+        steps.edit(page)
         expect(page.locator('#am-0-toast')).to_have_value('123.45')
         mode['fail'] = False
         page.get_by_role('button', name='Español', exact=True).tap()
@@ -141,12 +141,12 @@ def run():
         expect(page.locator('#am-0-toast')).to_have_value('123.45')
         # Browser print events preserve existing English output, then restore screen language.
         page.evaluate("window.dispatchEvent(new Event('beforeprint'))")
-        expect(page.get_by_role('heading', name='Day total', exact=True)).to_be_visible()
+        expect(page.get_by_role('heading', name='DAILY CASH DIFFERENCE', exact=True)).to_be_visible()
         page.emulate_media(media='print')
         expect(page.get_by_role('button', name='English', exact=True)).not_to_be_visible()
         page.emulate_media(media='screen')
         page.evaluate("window.dispatchEvent(new Event('afterprint'))")
-        expect(page.get_by_role('heading', name='Total del día', exact=True)).to_be_visible()
+        expect(page.get_by_role('heading', name='DIFERENCIA DIARIA DE CAJA', exact=True)).to_be_visible()
         expect(page.locator('#am-0-toast')).to_have_value('123.45')
         for width, height in [(768, 1024), (1024, 768)]:
             page.set_viewport_size({'width': width, 'height': height})
@@ -159,13 +159,13 @@ def run():
         page.reload()
         page.wait_for_load_state('networkidle')
         expect(page.get_by_role('button', name='Español', exact=True)).to_have_attribute('aria-pressed', 'true')
-        expect(page.locator('#cashout-code')).to_be_visible() # authentication remains in memory only
+        steps.tab(page, 'saved'); expect(page.locator('#cash-list-code')).to_be_visible() # authentication remains in memory only
         # Preference storage denial does not prevent a language switch or clear form input.
         page.evaluate("() => { Storage.prototype.setItem = function() { throw new DOMException('denied', 'SecurityError') } }")
-        page.locator('#cashout-code').fill('retain-this-input')
+        page.locator('#cash-list-code').fill('retain-this-input')
         page.get_by_role('button', name='English', exact=True).click()
         expect(page.get_by_role('button', name='Unlock', exact=True)).to_be_visible()
-        expect(page.locator('#cashout-code')).to_have_value('retain-this-input')
+        expect(page.locator('#cash-list-code')).to_have_value('retain-this-input')
         # Dashboard navigation and empty/missing summary remain translated, with no backend mutation.
         page.goto(BASE + '/internal/')
         page.wait_for_load_state('networkidle')
@@ -175,7 +175,7 @@ def run():
         assert page.locator('#cashout-code').count() == 0
         page.locator('[data-nav-item=reports]').click()
         page.locator('#cashout-code').fill(TOKEN)
-        page.get_by_role('button', name='Acceder', exact=True).click()
+        page.locator('#cashout-code').press('Enter')  # The assistant has its own Unlock button on this page.
         expect(page.get_by_role('status')).to_contain_text('No hay registros de caja guardados')
         assert not errors, '\n'.join(errors)
         assert saves and all('127.0.0.1:8787' in request for request in requests)

@@ -24,7 +24,7 @@ export default function CashCopyTransition({ children }: { children: ReactNode }
         if (saveDraft(localStorage,draft,isCashoutDraftSheet).state !== 'saved' || !writeCashRecovery(localStorage,draft,cashRecovery(draft,record.fingerprint))) return false
       } catch { return false }
       setPending(draft)
-      router.push('/internal/bookkeeping#cash-out')
+      router.push('/internal/bookkeeping#count')
       return true
     }, { key: 'cash.lookup.copyConfirm', params: { store: record.store, date: record.date } })
   }, [router,transitions])

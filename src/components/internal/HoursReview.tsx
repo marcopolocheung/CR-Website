@@ -4,13 +4,17 @@ import { useInternalLanguage } from './InternalLanguage'
 import type { mapHours } from '@/lib/converter/employee-mapping'
 import { HOURS_COLUMNS, sourceNumber } from '@/lib/converter/validation'
 import type { reviewHours } from '@/lib/converter/hours-review'
+import { Paper } from './ui/controls'
+import { PaperSheet, SheetLine, SheetRow, StoreMark, paperDate } from './SheetKit'
+import kit from './sheet-kit.module.css'
 import styles from './hours-stages.module.css'
 
 type Review = ReturnType<typeof reviewHours>
 type Identity = ReturnType<typeof mapHours>[number]
 type Queue = 'all' | 'excluded' | 'identity' | 'ambiguous' | 'unmatched'
 
-export default function HoursReview({ review, acknowledged, onAcknowledge, identities = [], mappingBlocked = review.blocked }: {
+export default function HoursReview({ review, header, checks = true, acknowledged, onAcknowledge, identities = [], mappingBlocked = review.blocked }: {
+  header: { store: string; start: string; end: string; name: string }; checks?: boolean
   identities?: Identity[]; mappingBlocked?: boolean; review: Review; acknowledged: boolean; onAcknowledge: (value: boolean) => void
 }) {
   const { t } = useInternalLanguage()
@@ -48,17 +52,33 @@ export default function HoursReview({ review, acknowledged, onAcknowledge, ident
     if (details) details.open = true
     document.querySelector<HTMLElement>(`[data-hours-row="${sourceRow}"]`)?.focus()
   }
-  return <section aria-labelledby="hours-review-title" className="mt-5 border-t pt-4">
+  // Skipped rows and identity problems open the checks; unmatched people with a Toast ID can still export.
+  const attention = mappingBlocked || queue.some(row => reasons(row).some(reason => reason !== 'unmatched'))
+  return <>
+    <Paper emphasis="active"><PaperSheet title={t('sheets.hours.title')}>
+      <div className={kit.visit} data-hours-page>
+        <SheetRow><SheetLine label={t('sheets.paper.store')}><StoreMark store={header.store}/></SheetLine><SheetLine label={t('sheets.paper.period')}>{paperDate(header.start)} – {paperDate(header.end)}</SheetLine></SheetRow>
+        <SheetRow><SheetLine label={t('sheets.paper.name')}>{header.name}</SheetLine></SheetRow>
+      </div>
+      <div className={kit.scroll} tabIndex={0} role="region" aria-label={t('hoursStages.employees')}><table className={kit.ruled}>
+        <thead><tr><th scope="col">{t('sheets.hours.employee')}</th>{(['shifts', 'regular', 'overtime', 'total'] as const).map(key => <th key={key} scope="col" className={kit.number}>{t(`sheets.hours.${key}`)}</th>)}</tr></thead>
+        <tbody>
+          {Array.from(employeeGroups, ([key, group]) => <tr key={key} data-hours-employee={key}><th scope="row">{group.name || t('salesReview.missingValue')}</th><td className={kit.number}>{group.rows.length}</td><td className={kit.number}>{number(group.regular)}</td><td className={kit.number}>{number(group.overtime)}</td><td className={kit.number}>{number(group.total)}</td></tr>)}
+          <tr className={kit.strong}><th scope="row">{t('sheets.hours.total')}</th><td className={kit.number}>{review.included.length}</td><td className={kit.number}>{number(review.totals.regular)}</td><td className={kit.number}>{number(review.totals.overtime)}</td><td className={kit.number}>{number(review.totals.included)}</td></tr>
+        </tbody>
+      </table></div>
+    </PaperSheet></Paper>
+    <section hidden={!checks} aria-labelledby="hours-review-title" className="mt-5 print:hidden">
+    <details className={kit.checks} data-hours-checks open={attention}><summary>{t(attention ? 'sheets.checks' : 'hoursReview.title')}</summary>
     <h3 id="hours-review-title" className="text-lg font-semibold">{t('hoursReview.title')}</h3>
     <p className="mt-2 text-sm">{t('hoursReview.rule')}</p>
     <p className="mt-2 font-semibold" data-hours-counts>{t('hoursReview.counts', { source: review.rows.length, included: review.included.length, excluded: review.excluded.length })}</p>
     <dl className={styles.summary}>{Object.entries(review.totals).map(([key, value]) => <div key={key}><dt>{t(`hoursReview.${key}` as 'hoursReview.source')}</dt><dd>{number(value)}</dd></div>)}</dl>
     <h4 className="mt-5 font-semibold">{t('hoursStages.employees')}</h4>
-    <ul className="mt-3 space-y-3">{Array.from(employeeGroups, ([key, group]) => <li key={key} data-hours-employee={key} className="border-b pb-3 break-words">
+    <ul className="mt-3 space-y-3">{Array.from(employeeGroups, ([key, group]) => <li key={key} className="break-words border-b pb-3 text-sm">
       <p className="font-semibold">{group.name || t('salesReview.missingValue')}</p>
-      <p className="text-sm">{Array.from(group.external).map(value => value || t('mapping.noExternal')).join(' · ')}{group.shared && ` · ${group.shared}`}</p>
-      <dl className={styles.summary}>{(['total', 'regular', 'overtime'] as const).map(kind => <div key={kind}><dt>{t(`hoursStages.${kind}`)}</dt><dd>{number(group[kind])}</dd></div>)}</dl>
-      <p className="text-sm">{t('hoursStages.rows', { rows: group.rows.join(', ') })}</p>
+      <p>{Array.from(group.external).map(value => value || t('mapping.noExternal')).join(' · ')}{group.shared && ` · ${group.shared}`}</p>
+      <p>{t('hoursStages.rows', { rows: group.rows.join(', ') })}</p>
     </li>)}</ul>
     <h4 className="mt-5 font-semibold">{t('hoursStages.queue')}</h4>
     <p className="mt-2 text-sm">{t('hoursStages.unmatchedPolicy')}</p>
@@ -70,7 +90,11 @@ export default function HoursReview({ review, acknowledged, onAcknowledge, ident
       <p className="font-semibold">{t('salesReview.row', { row: row.sourceRow })} · {row.values.Employee || t('salesReview.missingValue')} · {reasons(row).map(kind => t(`hoursStages.${kind}`)).join(' · ')}</p>
       {row.issues.filter(issue => issue !== 'identity' || !identity(row.sourceRow)?.employee || !row.values.Employee.trim()).map(issue => <p key={issue}>{t(`hoursReview.${issue}`)}</p>)}
       <button type="button" onClick={() => showRow(row.sourceRow)} className="min-h-11 underline mr-3">{t('hoursStages.details')}</button>
-      {row.included && !identity(row.sourceRow)?.employee && <button type="button" onClick={() => (document.getElementById(`mapping-row-${row.sourceRow}`) ?? document.getElementById('mapping-title'))?.focus()} className="min-h-11 underline">{t('hoursStages.mapping')}</button>}
+      {row.included && !identity(row.sourceRow)?.employee && <button type="button" onClick={() => {
+        const target = document.getElementById(`mapping-row-${row.sourceRow}`) ?? document.getElementById('mapping-title')
+        target?.closest('details')?.setAttribute('open', '')
+        target?.focus()
+      }} className="min-h-11 underline">{t('hoursStages.mapping')}</button>}
     </li>)}</ul>
     {mappingBlocked && <p role="alert" className="mt-3 text-red-800">{t('hoursReview.identity')}</p>}
     <details id="hours-source-details" className="mt-4"><summary>{t('hoursStages.details')}</summary>
@@ -80,6 +104,8 @@ export default function HoursReview({ review, acknowledged, onAcknowledge, ident
         </table>
       </div>
     </details>
+    </details>
     <label className="mt-4 flex min-h-11 items-start gap-3 text-sm font-medium"><input id="hours-reviewed" type="checkbox" checked={acknowledged} onChange={e => onAcknowledge(e.target.checked)} className="mt-1 size-5 shrink-0 accent-red-700" /><span>{t('hoursReview.acknowledge')}</span></label>
   </section>
+  </>
 }

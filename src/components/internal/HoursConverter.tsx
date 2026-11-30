@@ -25,19 +25,19 @@ import ImportHistory from './ImportHistory'
 import ImportRecovery from './ImportRecovery'
 import { InternalTheme } from './ui/Theme'
 import { Paper, Button } from './ui/controls'
+import { PaperSheet, SheetHeading, SheetLine, SheetRow } from './SheetKit'
+import type { SheetStart } from './CashStart'
+import type { ImportHistoryRecord } from '@/lib/converter/import-api'
+import kit from './sheet-kit.module.css'
 import styles from './hours-stages.module.css'
 import { LOCATIONS } from './SalesConverter'
 
-const inputClass =
-  'w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-red-500'
-const labelClass = 'block text-sm font-medium text-gray-700 mb-1'
 
 /** Validate Toast source rows before generating the familiar grouped hour log. */
-export default function HoursConverter({token = ''}: {token?: string}) {
+export default function HoursConverter({ token = '', start, onOpen, onClose, onSaved }: { token?: string; start: SheetStart | null; onOpen: (context: string | null) => void; onClose: (show: 'sheets' | 'saved') => void; onSaved: (record: ImportHistoryRecord) => void }) {
   const { t: tr } = useInternalLanguage()
   const [stage, setStage] = useState<'files' | 'review' | 'report'>('files')
-  const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { heading.current?.focus() }, [stage])
+  const [open, setOpen] = useState(false), [savedOutput, setSavedOutput] = useState<WorkbookOutput | null>(null)
   const [mappingDirty,setMappingDirty] = useState(false)
   const contextChoice = useRef(0)
   const [fingerprint,setFingerprint] = useState('')
@@ -62,6 +62,8 @@ export default function HoursConverter({token = ''}: {token?: string}) {
   const [resumed, setResumed] = useState(false)
   const [fileReset, setFileReset] = useState(0)
   const confirmation = useConfirmation()
+  const opened = [importStore(plant), startDate && endDate ? `${startDate} – ${endDate}` : ''].filter(Boolean).join(' · ')
+  useEffect(() => { onOpen(open ? opened : null) }, [open, opened, onOpen])
   useShellTask('hours', { context: [importStore(plant), startDate, endDate].filter(Boolean).join(' · ') })
   function invalidateOutput() { exportVersion.current++; setAcknowledged(false); setOutput(null); setDeviceSaved(false); setStatus(null) }
   const mappingChanged = useCallback((dirty: boolean) => { setMappingDirty(dirty); if (dirty) { exportVersion.current++; setAcknowledged(false); setOutput(null); setDeviceSaved(false); setStatus(null) } }, [])
@@ -121,7 +123,7 @@ export default function HoursConverter({token = ''}: {token?: string}) {
       if (!output) { setOutput(generated); setDeviceSaved(false) }
       setStage('report')
       if (download) { await downloadWorkbookOutput(generated); setStatus({ key: 'hoursStages.downloadStarted' }) }
-      else setStatus({ key: 'hoursStages.generated' })
+      else setStatus({ key: 'sheets.readyHelp' })
     } catch (err) {
       setStatus({ key: err instanceof SourceValidationError ? 'importValidation.blocked' : 'importValidation.exportFailed' })
     } finally { converting.current = false; setBusy(false) }
@@ -142,76 +144,82 @@ export default function HoursConverter({token = ''}: {token?: string}) {
     generation.current++; exportVersion.current++; setStage('review'); setMappingDirty(false); setDeviceSaved(false); setAcknowledged(false)
     setPlant(snapshot.metadata.location); setStartDate(snapshot.metadata.startDate); setEndDate(snapshot.metadata.endDate); setPreparer(snapshot.metadata.preparer)
     setFingerprint(snapshot.metadata.fingerprint ?? ''); setMapping(snapshot.metadata.mapping ?? null); setRows(snapshot.rows); setSourceName(snapshot.sourceName); setOutput(reviewHours(snapshot.rows, snapshot.metadata.startDate, snapshot.metadata.endDate).excluded.length ? null : snapshot.output); setCsvFile(null); setResumed(true)
-    setValidation(UNCHECKED); setIssues([]); setFileReset(value => value + 1); setStatus({ key: 'importRetention.resumed' })
+    setValidation(UNCHECKED); setIssues([]); setFileReset(value => value + 1); setOpen(true); setStatus({ key: 'importRetention.resumed' })
   }
   useImportResume('hours', restoreSnapshot)
 
-  async function startNext() {
-    if (busy || (plant || startDate || endDate || preparer || csvFile || rows) && !await confirmation.ask({ key: 'importRetention.startWarning' }, true)) return
-    contextChoice.current++; generation.current++; invalidateOutput(); setStage('files'); setRows(null); setFingerprint(''); setMapping(null); setSourceName(''); setPreparer(''); setPlant(''); setStartDate(''); setEndDate(''); setCsvFile(null)
-    setValidation(UNCHECKED); setIssues([]); setResumed(false); setFileReset(value => value + 1); setTimeout(() => focusField('hc-location'), 0)
+  function clear() {
+    contextChoice.current++; generation.current++; invalidateOutput(); setMappingDirty(false); setStage('files'); setRows(null); setFingerprint(''); setMapping(null); setSourceName(''); setPreparer(''); setPlant(''); setStartDate(''); setEndDate(''); setCsvFile(null)
+    setValidation(UNCHECKED); setIssues([]); setResumed(false); setFileReset(value => value + 1)
+  }
+  const started = useRef('')
+  useEffect(() => {
+    if (!start || started.current === start.nonce) return
+    started.current = start.nonce
+    if (start.snapshot) { restoreSnapshot(start.snapshot); return }
+    clear()
+    setPlant(LOCATIONS.find(location => importStore(location) === start.store) ?? ''); setStartDate(start.start); setEndDate(start.end); setPreparer(start.name); setOpen(true)
+  }, [start])  // eslint-disable-line react-hooks/exhaustive-deps -- each nonce opens once
+  const isSaved = !!output && savedOutput === output
+  async function close(show: 'sheets' | 'saved') {
+    if (busy || (!isSaved || mappingDirty) && !await confirmation.ask({ key: 'sheets.closeWarning' }, true)) return
+    clear(); setOpen(false); onClose(show)
   }
 
   return (
-<InternalTheme><Paper emphasis="active" className={styles.workspace}>
-      <h2 className="text-xl font-semibold text-gray-900 mb-5">{tr('imports.hoursTitle')}</h2>
-      <ol className={styles.stages} aria-label={tr('hoursStages.label')}>
-        {(['files','review','report'] as const).map((item,index) => <li key={item}><button data-hours-go={item} type="button" aria-current={stage === item ? 'step' : undefined} disabled={busy || item === 'review' && (!rows || !context) || item === 'report' && (!output || !acknowledged || mappingBlocked)} onClick={() => setStage(item)}>{index+1}. {tr(`hoursStages.${item}`)}</button></li>)}
-      </ol>
-      <h3 ref={heading} tabIndex={-1} data-hours-stage={stage} className="text-lg font-semibold mb-4">{tr(`hoursStages.${stage}`)}</h3>
+<InternalTheme><div className={styles.workspace} data-hours-stage={stage}>
+      <div className={`${kit.bar} print:hidden`}><div><p className="font-medium">{tr('sheets.working', { context: [opened, preparer].filter(Boolean).join(' · ') })}</p></div>
+        <div><Button disabled={busy} onClick={() => void close('sheets')}>{tr('sheets.close')}</Button></div></div>
+      <SheetHeading step={stage === 'files' ? 'fill' : stage === 'review' ? 'review' : 'ready'}>{preview && stage !== 'files' && <Button icon="print" onClick={() => window.print()}>{tr('common.print')}</Button>}</SheetHeading>
       {confirmation.dialog}
       <ErrorSummary issues={issues} />
-      <fieldset hidden={stage !== 'files'} disabled={busy} className="min-w-0 space-y-4">
-        <div>
-          <label htmlFor="hc-location" className={labelClass}>{tr('imports.location')}</label>
-          <select id="hc-location" aria-invalid={issues.some(issue => issue.fieldId === 'hc-location') || undefined} aria-describedby={issues.some(issue => issue.fieldId === 'hc-location') ? 'hc-location-summary-error' : undefined} value={plant} onChange={e => { void changeContext('plant',e.target.value) }} className={inputClass}>
+      <fieldset hidden={stage !== 'files'} disabled={busy} className="min-w-0"><Paper emphasis="active"><PaperSheet title={tr('sheets.hours.title')}>
+        <div className={kit.visit}>
+          <SheetRow><SheetLine label={tr('sheets.paper.store')} id="hc-location"><select id="hc-location" aria-invalid={issues.some(issue => issue.fieldId === 'hc-location') || undefined} aria-describedby={issues.some(issue => issue.fieldId === 'hc-location') ? 'hc-location-summary-error' : undefined} value={plant} onChange={e => { void changeContext('plant',e.target.value) }}>
             <option value="">{tr('imports.selectLocation')}</option>
             {LOCATIONS.map(l => <option key={l} value={l}>{l}</option>)}
-          </select>
+          </select></SheetLine></SheetRow>
+          <SheetRow>
+            <SheetLine label={tr('imports.startDate')} id="hc-start"><input id="hc-start" aria-invalid={issues.some(issue => issue.fieldId === 'hc-start') || undefined} aria-describedby={issues.some(issue => issue.fieldId === 'hc-start') ? 'hc-start-summary-error' : undefined} type="date" value={startDate} onChange={e => { void changeContext('start',e.target.value) }} /></SheetLine>
+            <SheetLine label={tr('imports.endDate')} id="hc-end"><input id="hc-end" aria-invalid={issues.some(issue => issue.fieldId === 'hc-end') || undefined} aria-describedby={issues.some(issue => issue.fieldId === 'hc-end') ? 'hc-end-summary-error' : undefined} type="date" value={endDate} onChange={e => { void changeContext('end',e.target.value) }} /></SheetLine>
+          </SheetRow>
+          <SheetRow><SheetLine label={tr('sheets.paper.name')} id="hc-preparer"><input id="hc-preparer" value={preparer} maxLength={120} onChange={e => { invalidateOutput(); setPreparer(e.target.value) }} /></SheetLine></SheetRow>
         </div>
-        <div className="grid grid-cols-2 gap-4">
-          <div>
-            <label htmlFor="hc-start" className={labelClass}>{tr('imports.startDate')}</label>
-            <input id="hc-start" aria-invalid={issues.some(issue => issue.fieldId === 'hc-start') || undefined} aria-describedby={issues.some(issue => issue.fieldId === 'hc-start') ? 'hc-start-summary-error' : undefined} type="date" value={startDate} onChange={e => { void changeContext('start',e.target.value) }} className={inputClass} />
-          </div>
-          <div>
-            <label htmlFor="hc-end" className={labelClass}>{tr('imports.endDate')}</label>
-            <input id="hc-end" aria-invalid={issues.some(issue => issue.fieldId === 'hc-end') || undefined} aria-describedby={issues.some(issue => issue.fieldId === 'hc-end') ? 'hc-end-summary-error' : undefined} type="date" value={endDate} onChange={e => { void changeContext('end',e.target.value) }} className={inputClass} />
-          </div>
-        </div>
-        <div><label htmlFor="hc-preparer" className={labelClass}>{tr('importRetention.preparer')}</label>
-          <input id="hc-preparer" value={preparer} maxLength={120} onChange={e => { invalidateOutput(); setPreparer(e.target.value) }} className={inputClass} /></div>
-        <SourceFileInput key={fileReset} id="hc-file" label="imports.hoursCsv" accept=".csv" file={csvFile} validation={validation}
-          beforeReplace={() => csvFile || rows ? confirmation.ask({ key: mappingDirty ? 'mapping.contextWarning' : 'importRetention.replaceWarning' }, true) : Promise.resolve(true)}
-          onFile={file => { void selectFile(file) }} />
-        <Button id="hc-prepare" variant="primary" disabled={!rows || validation.checking || busy} onClick={() => {
-          const missing: FieldIssue[] = []
-          if (!plant) missing.push({ fieldId: 'hc-location', message: { key: 'imports.chooseLocation' } })
-          if (!businessDate(startDate)) missing.push({ fieldId: 'hc-start', message: { key: 'imports.pickDates' } })
-          if (!businessDate(endDate) || startDate > endDate) missing.push({ fieldId: 'hc-end', message: { key: 'importValidation.period' } })
-          setIssues(missing); if (missing.length) { focusField(missing[0].fieldId); return }; setStage('review')
-        }}>{tr('hoursStages.continue')}</Button>
+        <section className={kit.section}><h4>{tr('sheets.hours.file')}</h4><div className={kit.files}>
+          <SourceFileInput key={fileReset} id="hc-file" label="imports.hoursCsv" accept=".csv" file={csvFile} validation={validation}
+            beforeReplace={() => csvFile || rows ? confirmation.ask({ key: mappingDirty ? 'mapping.contextWarning' : 'importRetention.replaceWarning' }, true) : Promise.resolve(true)}
+            onFile={file => { void selectFile(file) }} />
+        </div></section>
+      </PaperSheet></Paper>
+      <div className={styles.actions}><Button id="hc-prepare" variant="primary" disabled={!rows || validation.checking || busy} onClick={() => {
+        const missing: FieldIssue[] = []
+        if (!plant) missing.push({ fieldId: 'hc-location', message: { key: 'imports.chooseLocation' } })
+        if (!businessDate(startDate)) missing.push({ fieldId: 'hc-start', message: { key: 'imports.pickDates' } })
+        if (!businessDate(endDate) || startDate > endDate) missing.push({ fieldId: 'hc-end', message: { key: 'importValidation.period' } })
+        setIssues(missing); if (missing.length) { focusField(missing[0].fieldId); return }; setStage('review')
+      }}>{tr('sheets.review')}</Button></div>
       </fieldset>
-      {resumed && <p className="mt-3 break-words text-sm text-gray-700">{tr('importRetention.resumed')} {sourceName}</p>}
-      {preview && <fieldset hidden={stage !== 'review'} disabled={busy} className="min-w-0"><HoursReview review={preview} identities={identities} mappingBlocked={mappingBlocked} acknowledged={acknowledged} onAcknowledge={setAcknowledged} /></fieldset>}
-      {rows && context && <fieldset hidden={stage !== 'review'} disabled={busy} className="min-w-0"><EmployeeMapping key={`${fileReset}:${plant}:${startDate}:${endDate}:${fingerprint}`} store={context.storeId} rows={rows} fingerprint={fingerprint} token={token} preparer={preparer} onRecord={acceptDirectory} onDirty={mappingChanged} /></fieldset>}
+      {resumed && <p className="mt-3 break-words text-sm text-gray-700 print:hidden">{tr('importRetention.resumed')} {sourceName}</p>}
+      {preview && <fieldset hidden={stage === 'files'} disabled={busy} className="min-w-0"><HoursReview header={{ store: importStore(plant) ?? '', start: startDate, end: endDate, name: preparer }} checks={stage === 'review'} review={preview} identities={identities} mappingBlocked={mappingBlocked} acknowledged={acknowledged} onAcknowledge={setAcknowledged} /></fieldset>}
+      {rows && context && <fieldset hidden={stage !== 'review'} disabled={busy} className="min-w-0 print:hidden"><details className={kit.checks} data-hours-mapping open={mappingBlocked}><summary>{tr('sheets.hours.match')}</summary><EmployeeMapping key={`${fileReset}:${plant}:${startDate}:${endDate}:${fingerprint}`} store={context.storeId} rows={rows} fingerprint={fingerprint} token={token} preparer={preparer} onRecord={acceptDirectory} onDirty={mappingChanged} /></details></fieldset>}
       <div hidden={stage !== 'review'} className={styles.actions}>
-        <Button onClick={() => setStage('files')} disabled={busy}>{tr('hoursStages.backFiles')}</Button>
-        <Button id="hc-accept" onClick={() => void handleConvertAndDownload()} variant="primary" disabled={!preview || !context || !acknowledged || !preview.validPeriod || mappingBlocked || !preview.included.length || validation.checking || busy}>{tr('hoursStages.accept')}</Button>
+        <Button onClick={() => setStage('files')} disabled={busy}>{tr('sheets.edit')}</Button>
+        <Button id="hc-accept" onClick={() => void handleConvertAndDownload()} variant="primary" disabled={!preview || !context || !acknowledged || !preview.validPeriod || mappingBlocked || !preview.included.length || validation.checking || busy}>{tr('sheets.accept')}</Button>
       </div>
       <div hidden={stage !== 'report'}>
         {output && <p className="mt-3 break-all">{output.filename}</p>}
+        {isSaved && <p className="mt-3">{tr('sheets.reportSaved')}</p>}
         <div className={styles.actions}>
           <Button onClick={() => setStage('review')} disabled={busy}>{tr('hoursStages.backReview')}</Button>
-          <Button id="hc-download" onClick={() => void handleConvertAndDownload(true)} variant="primary" disabled={!output || !acknowledged || mappingBlocked || busy}>{tr('hoursStages.download')}</Button>
-          <Button id="hc-next" disabled={busy} onClick={() => void startNext()}>{tr('importRetention.startNext')}</Button>
+          <Button id="hc-download" onClick={() => void handleConvertAndDownload(true)} variant={isSaved || !token ? 'primary' : undefined} disabled={!output || !acknowledged || mappingBlocked || busy}>{tr('hoursStages.download')}</Button>
+          {isSaved && <Button data-sheet-done disabled={busy} onClick={() => void close('saved')}>{tr('sheets.seeSaved')}</Button>}
         </div>
       </div>
-      <details open={stage === 'report'} data-hours-copies><summary>{tr('hoursStages.copies')}</summary>
-      <ImportHistory sources={csvFile ? [csvFile] : []} token={token} context={context} snapshot={snapshot} preparer={preparer} accepted={acknowledged && !mappingBlocked} busy={busy} hasWork={!!rows} onRestore={restoreSnapshot} />
+      <div hidden={stage !== 'report'} className="print:hidden"><ImportHistory sources={csvFile ? [csvFile] : []} token={token} context={context} snapshot={snapshot} preparer={preparer} accepted={acknowledged && !mappingBlocked} busy={busy} onSaved={record => { setSavedOutput(output); onSaved(record) }} /></div>
+      <details data-hours-copies className={`${kit.checks} print:hidden`}><summary>{tr('importRetention.recovery')}</summary>
       <ImportRecovery context={context} preparer={preparer} snapshot={snapshot} hasWork={!!(plant || startDate || endDate || preparer || csvFile || rows)} busy={busy} onRestore={restoreSnapshot} onSaved={setDeviceSaved} />
       </details>
-      <p id="hc-status" role="status" className="mt-2 text-sm text-gray-600">{status ? tr(status.key, status.params) : null}</p>
-    </Paper></InternalTheme>
+      <p id="hc-status" role="status" className="mt-2 text-sm text-gray-600 print:hidden">{status ? tr(status.key, status.params) : null}</p>
+    </div></InternalTheme>
   )
 }
