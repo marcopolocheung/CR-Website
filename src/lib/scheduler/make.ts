@@ -4,7 +4,7 @@ import { generateSchedule, summarizeSchedule, type ScheduleSummary } from './sol
 import type { Diagnostic, Employee, GenerateScheduleResult, ScheduleAssignment, ScheduleStrategy, ShiftPeriod, WeeklyStaffingTemplate } from './types'
 
 // shortcut: runs on the main thread with a short search, so it can miss a possible week; use a Web Worker if that happens.
-export const MARKED_MAX_NODES = 5000
+export const MARKED_MAX_NODES = 1000
 
 /** Most hours each person can work in one week of the draft, by employee ID. */
 export type HourLimits = Readonly<Record<string, number>>

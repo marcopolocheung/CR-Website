@@ -576,7 +576,7 @@ export function diagnosticLabel(diagnostic: Diagnostic, weekStart: string) {
   const role = diagnostic.role ? roleLabel(diagnostic.role) : null
 
   if (diagnostic.code === 'search_exhausted') {
-    return 'There is no way to fill every spot with the people and rules you have now. Add availability, add staff, or loosen a limit, then make the schedule again.'
+    return 'No schedule was found with the people and rules you have now. One may still exist. Check Keeps, people not picked for a shift and any hour limits, or add availability or staff, then make the schedule again.'
   }
   if (diagnostic.code === 'invalid_locked_assignment') {
     return where ? `The person you kept on ${where} no longer fits the rules — availability, role, or limits changed.` : 'A spot you marked Keep no longer fits the rules.'

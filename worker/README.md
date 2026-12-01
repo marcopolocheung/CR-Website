@@ -299,9 +299,11 @@ wrangler deploys.
 
 Optional. Set the Worker secrets `WORKERS_AI_TOKEN` (an API token with only Workers AI Read and Edit, never Workers Scripts) and `WORKERS_AI_ACCOUNT_ID` to turn on:
 
-- `POST /api/assistant/chat` `{ text, to, history, draft }`: the chat in the internal tools. One message can ask for schedule changes, who's working or someone's hours, and cash. It returns `parts`, such as `schedule`, `shifts`, `cash` or `question`.
+- `POST /api/assistant/chat` `{ text, to, history, draft, supports }`: the chat in the internal tools. One message can ask for schedule changes, who's working or someone's hours, and cash. It returns `parts`, such as `schedule`, `shifts`, `cash` or `question`.
   - The first AI call reads the message. `history` is up to 6 recent messages, so follow-ups such as "PM" or "What about CR2?" work. `draft` is the open station's draft, or `null`. The Worker then finds the spots and hours in that draft. If a request names anyone who isn't in the draft, it asks a question and suggests nothing.
   - Only a cash question makes a second call. It gets the rewritten question and the saved cash figures, but not the conversation or staff list. The Worker adds the date the model picked, if it's one of the last 14 dates and isn't already in the question. If only this call fails, the other parts are still returned with a `failed` part.
+  - A request to build the whole week is one AI call. The model returns only a strategy, any days or shifts off, and any lower weekly hour limits. The Worker checks them and returns a `build` part. **The browser runs the scheduler** and shows a preview; the Worker never runs it. If any of the request can't be used, the reply has a question and no build. `supports` lists the newer parts the site can show. The Worker returns `build` only if it includes `build`, because older sites crash on that part.
+  - An "AM or PM?" question about a schedule change includes `intents`, the changes the model understood. The site's AM and PM buttons use them to finish the change without another AI call. The site's **Build a preview** buttons don't call the Worker's AI routes at all.
 
 These two routes are for site builds from before the chat. Keep them until the new site is live:
 

@@ -67,8 +67,8 @@ test('only marks and limits for this week shorten the search', () => {
   const mark = exclusionKey(slots[0], 'sample-9')
   assert.equal(searchLimit(draft()), undefined)
   assert.equal(searchLimit(draft({ exclusions: [mark.replace('2026-11-16', '2026-11-23')] })), undefined)
-  assert.equal(searchLimit(draft({ exclusions: [mark] })), 5000)
-  assert.equal(searchLimit(draft({ hourLimits: { 'sample-0': 10 } })), 5000)
+  assert.equal(searchLimit(draft({ exclusions: [mark] })), 1000)
+  assert.equal(searchLimit(draft({ hourLimits: { 'sample-0': 10 } })), 1000)
 
   // Enough people for every shift, but not enough hours for the week, so the search has to run out.
   const employees = sample().employees.map(e => ({ ...e, maxHoursPerWeek: 20 }))
@@ -76,7 +76,7 @@ test('only marks and limits for this week shorten the search', () => {
   assert.equal(result.status, 'INFEASIBLE')
   assert.equal(result.diagnostics.at(-1)?.code, 'search_exhausted')
   const limited = employees.map(e => e.id === 'sample-0' ? { ...e, maxHoursPerWeek: 19 } : e)
-  assert.deepEqual(result, generateSchedule({ employees: limited, slots, template: seedTemplate }, { maxNodes: 5000 }))
+  assert.deepEqual(result, generateSchedule({ employees: limited, slots, template: seedTemplate }, { maxNodes: 1000 }))
 })
 
 // --- Previews ---

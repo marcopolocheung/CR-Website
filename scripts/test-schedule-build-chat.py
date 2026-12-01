@@ -104,14 +104,15 @@ def check_buttons(browser, url, artifacts):
     card = cards(chat)
     expect(card).to_contain_text('Changed spots: 7')
     expect(chat.locator('[data-chat-message="manager"]')).to_contain_text('Balanced')
-    expect(chat.get_by_label('Message', exact=True)).to_be_focused()
+    expect(chat.get_by_role('log')).to_be_focused()  # Not the message box, which would open a phone's keyboard over the preview.
     assert chats.board(page) == empty and store.sent == []
     card.locator('summary').click()
     shown = {row.get_attribute('data-slot'): row.inner_text().split('→')[1] for row in card.locator('[data-slot]').all()}
     assert len(shown) == 7
     page.screenshot(path=str(artifacts / 'build-preview-desktop.png'))
-    apply_button(chat).click()
+    apply_button(chat).press('Enter')
     expect(fixtures.filled_cells(page)).to_have_count(7)
+    expect(chat.get_by_role('log')).to_be_focused()
     for slot, person in chats.board(page).items():
         assert person.removeprefix('fixture-').capitalize() in shown[slot], (slot, person, shown[slot])
     expect(apply_button(chat)).to_be_disabled()
@@ -407,9 +408,10 @@ def check_shifts(browser, url, artifacts):
     expect(chat.locator('[data-chat-message="manager"]').last).to_contain_text('AM')
     expect(chats.replies(chat).last).to_contain_text(re.compile('Put.*Ana Sample.*on.*Fri, '))
     expect(chat.locator('[data-shift-answers]')).to_have_count(0)
-    expect(chat.get_by_label('Message', exact=True)).to_be_focused()
+    expect(chat.get_by_role('log')).to_be_focused()
     assert len(store.sent) == 1 and chats.board(page) == before
-    chats.replies(chat).last.get_by_role('button', name='Apply to draft', exact=True).click()
+    chats.replies(chat).last.get_by_role('button', name='Apply to draft', exact=True).press('Enter')
+    expect(chat.get_by_role('log')).to_be_focused()
     page.wait_for_function('() => document.querySelector(\'[data-planning-slot^="friday-"]\').dataset.employeeId === "fixture-ana"')
     assert len(store.sent) == 1
     finish(context, errors)

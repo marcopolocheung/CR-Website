@@ -168,6 +168,8 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     })).filter(message => message.text).slice(-CHAT_HISTORY_LIMIT)
   }
 
+  /** Keeps the keyboard's place when a used button goes away or turns off. The message box would open a phone's keyboard. */
+  const focusLog = () => log.current?.focus({ preventScroll: true })
   /** Runs the scheduler in the browser. The draft stays as it is until Apply. */
   async function runBuild(request: BuildRequest, sent: Sent): Promise<BuiltPart> {
     // The search can block the page for a moment, so "Thinking…" is shown first.
@@ -189,7 +191,7 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     if (busy || !sent) return
     const current = ++run.current
     if (choices.current) choices.current.open = false
-    input.current?.focus({ preventScroll: true })
+    focusLog()
     setMessages(list => [...list, { id: nextId.current++, from: 'manager', text: `${t('chat.build')}: ${t(`planning.goal.${strategy}`)}`, sent }])
     setFailure(null); setBusy(true)
     const part = await runBuild({ strategy, changes: [] }, sent)
@@ -206,7 +208,7 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     setFailure(null)
     setMessages(list => [...list, { id: nextId.current++, from: 'manager', text: shift, sent }])
     addReply([question ? { kind: 'question', question, ...(asksForShift(question) ? { intents } : {}) } : { kind: 'schedule', reply: '', operations }], sent)
-    input.current?.focus({ preventScroll: true })
+    focusLog()
   }
 
   async function send(event: FormEvent) {
@@ -336,7 +338,10 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     if (!sent) return null
     if (part.kind === 'shifts') return shiftsPart(part, sent)
     const onOpen = () => router.push(`/scheduler-demo/${sent.station}`)
-    const onApplied = () => setMessages(list => list.map(item => item.id === message.id && item.from === 'assistant' ? { ...item, applied: [...item.applied, index] } : item))
+    const onApplied = () => {
+      setMessages(list => list.map(item => item.id === message.id && item.from === 'assistant' ? { ...item, applied: [...item.applied, index] } : item))
+      focusLog()
+    }
     if (part.kind === 'built') return <AssistantBuild part={part} source={sources.get(sent.station)} sentKey={sent.draftKey} stationName={sent.stationName}
       applied={message.applied.includes(index)} scope={scope(sent)} onOpen={onOpen} onApplied={onApplied}
       requestLines={describeBuild(part.request, sent).map(item => line(item, sent))}
