@@ -8,10 +8,12 @@ import { highlight, highlightNames, type HighlightName } from '@/lib/assistant-h
 import { formatCents } from '@/lib/cashout'
 import { SessionChangedError } from '@/lib/internal-tools/manager-session'
 import { StoreAuthError } from '@/lib/schedule-store'
-import { dateForDay, formatTimeRange, type Employee, type ScheduleAssignment, type StaffingSlot } from '@/lib/scheduler'
-import { AssistantStepProblem, prepareAssistantOps, type AssistantOp, type AssistantQuestion } from '@/lib/scheduler/assistant'
+import { dateForDay, formatRoleLabel, formatTimeRange, SCHEDULE_STRATEGIES, type Employee, type ScheduleAssignment, type StaffingSlot } from '@/lib/scheduler'
+import { AssistantStepProblem, prepareAssistantOps, type AssistantOp, type AssistantQuestion, type BuildRequest } from '@/lib/scheduler/assistant'
+import type { BuildReason } from '@/lib/scheduler/make'
 import { planningDate, planningWeek } from '../scheduler/planning-format'
 import RoleBadge from '../scheduler/RoleBadge'
+import AssistantBuild, { type BuiltPart } from './AssistantBuild'
 import { useScheduleSources, type ScheduleSource } from './AssistantSchedule'
 import { useInternalLanguage } from './InternalLanguage'
 import { Tip } from './ui/Tip'
@@ -22,9 +24,10 @@ import styles from './assistant-chat.module.css'
 type Sent = Pick<ScheduleSource, 'station' | 'stationName' | 'weekStart' | 'draftKey' | 'colors'> & {
   employees: readonly Employee[]; slots: readonly StaffingSlot[]; assignments: readonly ScheduleAssignment[]
 }
+type Part = ChatPart | BuiltPart
 type Message =
   | { id: number; from: 'manager'; text: string; sent: Sent | null }
-  | { id: number; from: 'assistant'; parts: ChatPart[]; sent: Sent | null; applied: readonly number[] }
+  | { id: number; from: 'assistant'; parts: Part[]; sent: Sent | null; applied: readonly number[] }
 /** One item inside a translated sentence, shown with its color or weight and also usable as plain text. */
 type Piece = { name: string; id?: string } | { slotId: string } | { date: string } | { label: string }
 
@@ -52,6 +55,10 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
   const { t, locale } = useInternalLanguage()
   const router = useRouter()
   const { sources, latest } = useScheduleSources()
+  // A preview starts after a wait, so it needs the schedule as it is by then.
+  const currentSources = useRef(sources)
+  currentSources.current = sources
+  const choices = useRef<HTMLDetailsElement>(null)
   const [open, setOpen] = useState(false)
   const [messages, setMessages] = useState<Message[]>([])
   const [text, setText] = useState('')
@@ -92,6 +99,7 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     input.current?.focus({ preventScroll: true })
   }
 
+  const weekLabel = (sent: Sent) => planningWeek(sent.weekStart, dateForDay(sent.weekStart, 'Saturday'), locale)
   // --- Plain text, for the recent messages sent with a follow-up ---
   const person = (sent: Sent | null, id?: string) => sent?.employees.find(e => e.id === id)?.name ?? '?'
   const holder = (sent: Sent, slotId: string) => sent.assignments.find(a => a.slotId === slotId && a.employeeId)?.employeeId
@@ -123,7 +131,25 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     const when: Piece[] = [...(date ? [{ date }] : []), ...(shift ? [{ label: shift }] : [])]
     return sentence(`planning.ai.ask.${code}`, { name: [{ name: person(sent, employeeId), id: employeeId }], when })
   }
-  function partText(part: ChatPart, sent: Sent | null, applied: boolean): string {
+  function describeBuild({ strategy, changes }: BuildRequest, sent: Sent) {
+    const who = (id: string): Piece[] => [{ name: person(sent, id), id }]
+    return [[t(`planning.goal.${strategy}`)], ...changes.map(change => change.type === 'maxHours'
+      ? sentence('chat.build.maxHours', { name: who(change.employeeId), hours: [{ name: String(change.hours) }] })
+      : sentence('chat.build.off', { name: who(change.employeeId), when: [{ date: change.date }, ...(change.shift ? [{ label: change.shift }] : [])] }))]
+  }
+  function describeReason(reason: BuildReason, sent: Sent): (string | Piece)[] {
+    const week: Piece[] = [{ name: weekLabel(sent) }]
+    if (reason.code === 'stale') return [t('planning.ai.stale')]
+    if (reason.code === 'notLower') return sentence('chat.build.reason.notLower', { name: [{ name: person(sent, reason.employeeId), id: reason.employeeId }], hours: [{ name: String(reason.hours) }] })
+    if (reason.code === 'kept') return sentence('chat.build.reason.kept', { where: reason.slotId ? [{ slotId: reason.slotId }] : week })
+    if (reason.code !== 'notEnough') return [t(`chat.build.reason.${reason.code}`)]
+    const where: Piece[] = [...(reason.date ? [{ date: reason.date }] : []), ...(reason.period ? [{ label: reason.period }] : []), ...(reason.role ? [{ name: formatRoleLabel(reason.role) }] : [])]
+    return sentence('chat.build.reason.notEnough', { where: where.length ? where : week })
+  }
+  function partText(part: Part, sent: Sent | null, applied: boolean): string {
+    // Only what was asked for. Who works when stays out of the recent messages sent to the AI.
+    if (part.kind === 'built') return [`${t('chat.build')}: ${sent ? describeBuild(part.request, sent).map(item => asText(item, sent)).join('; ') : ''}`,
+      ...(applied ? [t('chat.applied')] : part.preview.status === 'failed' ? [t('chat.build.failed')] : [])].join('. ')
     if (part.kind === 'schedule') return [...(sent && part.operations.length ? part.operations.map(op => asText(describe(op, sent), sent)) : [part.reply]), ...(applied ? [t('chat.applied')] : [])].join('. ')
     if (part.kind === 'question') return asText(describeQuestion(part.question, sent), sent)
     if (part.kind === 'cash') return part.answer
@@ -141,6 +167,36 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     })).filter(message => message.text).slice(-CHAT_HISTORY_LIMIT)
   }
 
+  /** Runs the scheduler in the browser. The draft stays as it is until Apply. */
+  async function runBuild(request: BuildRequest, sent: Sent): Promise<BuiltPart> {
+    // The search can block the page for a moment, so "Thinking…" is shown first.
+    await new Promise(resolve => setTimeout(resolve, 50))
+    const source = currentSources.current.get(sent.station)
+    const failed = (code: 'stale' | 'notFound'): BuiltPart => ({ kind: 'built', request, preview: { status: 'failed', reasons: [{ code }] }, requestsUnconfirmed: false })
+    if (!source || source.draftKey !== sent.draftKey) return failed('stale')
+    try {
+      return { kind: 'built', request, preview: await source.previewBuild(request), requestsUnconfirmed: source.requestsUnconfirmed }
+    } catch { return failed('notFound') }
+  }
+  function addReply(parts: Part[], sent: Sent | null) {
+    setMessages(list => [...list, { id: nextId.current++, from: 'assistant', parts, sent, applied: [] }])
+    if (!openRef.current) setUnread(true)
+  }
+  /** The buttons go straight to the scheduler, with no AI call. */
+  async function quickBuild(strategy: BuildRequest['strategy']) {
+    const sent = snapshot(latest ? sources.get(latest) : undefined)
+    if (busy || !sent) return
+    const current = ++run.current
+    if (choices.current) choices.current.open = false
+    input.current?.focus({ preventScroll: true })
+    setMessages(list => [...list, { id: nextId.current++, from: 'manager', text: `${t('chat.build')}: ${t(`planning.goal.${strategy}`)}`, sent }])
+    setFailure(null); setBusy(true)
+    const part = await runBuild({ strategy, changes: [] }, sent)
+    if (current !== run.current) return
+    addReply([part], sent)
+    setBusy(false)
+  }
+
   async function send(event: FormEvent) {
     event.preventDefault()
     const message = text.trim()
@@ -154,8 +210,7 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     try {
       const parts = await sendChat({ text: message, to: localToday(), history: recent, draft: draftFor(sent) }, token)
       if (current !== run.current) return
-      setMessages(list => [...list, { id: nextId.current++, from: 'assistant', parts, sent, applied: [] }])
-      if (!openRef.current) setUnread(true)
+      addReply(parts, sent)
     } catch (caught) {
       if (current !== run.current || caught instanceof SessionChangedError) return
       if (caught instanceof StoreAuthError) return onDenied()
@@ -203,7 +258,7 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
       : segment.kind === 'shift' ? <span key={index}>{shiftLabel(segment.text)}</span>
       : segment.kind === 'strong' ? <strong key={index}>{segment.text}</strong> : segment.text)
   }
-  const scope = (sent: Sent) => <p className={styles.scope}>{sent.stationName} · {planningWeek(sent.weekStart, dateForDay(sent.weekStart, 'Saturday'), locale)}</p>
+  const scope = (sent: Sent) => <p className={styles.scope}>{sent.stationName} · {weekLabel(sent)}</p>
 
   function shiftsPart(part: Extract<ChatPart, { kind: 'shifts' }>, sent: Sent) {
     const slots = part.slotIds.flatMap(id => sent.slots.find(s => s.id === id) ?? [])
@@ -246,7 +301,7 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     </>
   }
 
-  function partView(part: ChatPart, index: number, message: Extract<Message, { from: 'assistant' }>) {
+  function partView(part: Part, index: number, message: Extract<Message, { from: 'assistant' }>) {
     const { sent } = message
     if (part.kind === 'cash') return cashPart(part, sent)
     if (part.kind === 'text') return <p>{prose(part.text, sent)}</p>
@@ -255,11 +310,19 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     if (part.kind === 'question') return <p>{line(describeQuestion(part.question, sent), sent)}</p>
     if (!sent) return null
     if (part.kind === 'shifts') return shiftsPart(part, sent)
+    const onOpen = () => router.push(`/scheduler-demo/${sent.station}`)
+    const onApplied = () => setMessages(list => list.map(item => item.id === message.id && item.from === 'assistant' ? { ...item, applied: [...item.applied, index] } : item))
+    if (part.kind === 'built') return <AssistantBuild part={part} source={sources.get(sent.station)} sentKey={sent.draftKey} stationName={sent.stationName}
+      applied={message.applied.includes(index)} scope={scope(sent)} onOpen={onOpen} onApplied={onApplied}
+      requestLines={describeBuild(part.request, sent).map(item => line(item, sent))}
+      reasonLines={part.preview.status === 'failed' ? part.preview.reasons.map(reason => line(describeReason(reason, sent), sent)) : []}
+      changeLines={part.preview.status === 'ready' ? part.preview.changes.map(({ slotId, before, after, releasedKeep }) => <>
+        {show({ slotId }, sent)}{': '}{before ? nameLabel(person(sent, before), before, sent) : t('chat.openSpot')}{' → '}
+        {after ? nameLabel(person(sent, after), after, sent) : t('chat.openSpot')}{releasedKeep && ` · ${t('planning.released')}`}</>) : []} />
     return <Suggestion part={part} sent={sent} source={sources.get(sent.station)} applied={message.applied.includes(index)} scope={scope(sent)}
       steps={part.operations.map(op => ({ op, text: line(describe(op, sent), sent),
         affected: op.type === 'callout' ? sent.slots.filter(slot => slot.date === op.date && holder(sent, slot.id) === op.employeeId).map(slot => <span key={slot.id}>{shiftLabel(slot.period, sent, [slot])}</span>) : [] }))}
-      onOpen={() => router.push(`/scheduler-demo/${sent.station}`)}
-      onApplied={() => setMessages(list => list.map(item => item.id === message.id && item.from === 'assistant' ? { ...item, applied: [...item.applied, index] } : item))} />
+      onOpen={onOpen} onApplied={onApplied} />
   }
 
   if (!open) return <button ref={bulb} type="button" className={styles.bulb} aria-label={t(unread ? 'chat.openNew' : 'chat.open')} onClick={() => { setUnread(false); setOpen(true) }}>
@@ -291,6 +354,11 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
       {busy && <p className={styles.thinking}>{t('chat.thinking')}</p>}
       {failure && <p role="alert" className={styles.error}>{t(`assistant.${failure}`)}</p>}
     </div>
+    {latest && sources.has(latest) && <details ref={choices} className={styles.choices} data-build-choices>
+      <summary>{t('chat.build')}</summary>
+      <div className={styles.actions}>{SCHEDULE_STRATEGIES.map(strategy =>
+        <button key={strategy} type="button" disabled={busy} onClick={() => void quickBuild(strategy)}>{t(`planning.goal.${strategy}`)}</button>)}</div>
+    </details>}
     <form className={styles.compose} onSubmit={send}>
       <input ref={input} value={text} maxLength={500} autoComplete="off" aria-label={t('chat.message')} placeholder={t('chat.placeholder')} onChange={event => setText(event.target.value)} />
       <button type="submit" className={styles.primary} disabled={busy || !text.trim()}>{t('chat.send')}</button>

@@ -57,7 +57,7 @@ import { LOCALE_STORAGE_KEY, translate } from '@/lib/internal-tools/i18n'
 import RequestsPanel from './RequestsPanel'
 import { useScheduleRequests } from './useScheduleRequests'
 import { withApprovedRequests, type ScheduleRequest } from '@/lib/scheduler/requests'
-import { buildWeek, withHourLimits, type HourLimits } from '@/lib/scheduler/make'
+import { buildWeek, previewBuild, withHourLimits, type BuildDraft, type BuildPreview, type HourLimits } from '@/lib/scheduler/make'
 import { exclusionKey, preparePlacement, prepareRemoval, reconcileAvailability, type Placement } from '@/lib/scheduler/repair'
 import { DraftJob } from '@/lib/scheduler/draft-job'
 import { AGENT_API } from '@/lib/scheduler/agent-client'
@@ -78,7 +78,9 @@ import StaffWorkspace, { type StaffWorkspaceProps } from './StaffWorkspace'
 import SchedulingAgent from './SchedulingAgent'
 import { useShareSchedule } from '../internal/AssistantSchedule'
 import { employeeColorsFor } from './employee-colors'
-import { prepareAssistantOps } from '@/lib/scheduler/assistant'
+import { prepareAssistantOps, type BuildRequest } from '@/lib/scheduler/assistant'
+const REQUESTS_UNCONFIRMED = 'Time off and availability requests could not be confirmed with the server, so this schedule may miss a recent approval. Reload requests, then make the schedule again.'
+
 export default function SchedulerDemo({ restaurantId }: { restaurantId?: string } = {}) {
   const controller=useRef<HTMLDivElement>(null)
   const findElement=(id:string)=>controller.current?.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`)??null
@@ -342,6 +344,9 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
   // Unlike draftContext, switching tools doesn't change this, so a suggestion still applies after coming back.
   const assistantKey = JSON.stringify([restaurantId, weekStart, session.generation, employees, template, assignments,
     exclusions, weekLimits, requestSource.record?.revision, hoursSource.page?.events, activeHoursReviews, slots])
+  const currentAssistantKey = useRef(assistantKey)
+  currentAssistantKey.current = assistantKey
+  const buildDraft: BuildDraft = { employees: requestEmployees, template, slots, assignments, exclusions, hourLimits: weekLimits ?? {} }
   // Keeps each person's color across moves, staff changes and weeks.
   const colorRegistry = useRef<Map<string, string>>(new Map())
   colorRegistry.current = employeeColorsFor(employees.map(employee => employee.id), colorRegistry.current)
@@ -1150,7 +1155,7 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
       previousAssignments = prior
     }
     try {
-      const result = buildWeek({ employees: requestEmployees, template, slots, assignments, exclusions, hourLimits: weekLimits ?? {} }, variant, previousAssignments)
+      const result = buildWeek(buildDraft, variant, previousAssignments)
 
       if (!generationJobs.current.canCommit(job, currentDraftContext.current)) return
       if (result.status === 'INFEASIBLE') {
@@ -1173,13 +1178,11 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
       const message = generationMessage(variant, summary, previousAssignments.length || result.assignments.length)
       setDiagnostics([
         message,
-        ...(requestsUnconfirmed ? ['Time off and availability requests could not be confirmed with the server, so this schedule may miss a recent approval. Reload requests, then make the schedule again.'] : []),
+        ...(requestsUnconfirmed ? [REQUESTS_UNCONFIRMED] : []),
         ...uniqueMessages(result.diagnostics.map((diagnostic) => diagnosticLabel(diagnostic, weekStart))),
       ])
       const unchanged = assignmentFingerprint(result.assignments) === assignmentFingerprint(assignments)
-      commitSchedule('previous schedule', result.assignments)
-      setGeneratedAssignments(cloneAssignmentList(result.assignments))
-      setWeekStatus((current) => ({ ...current, [weekStart]: 'on' }))
+      commitBuilt(result.assignments)
       reportId.current += 1
       setLastReport({
         id: reportId.current,
@@ -1195,6 +1198,33 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
     } finally {
       if (generationJobs.current.owns(job)) { generationJobs.current.finish(job); setIsGenerating(false) }
     }
+  }
+
+  function commitBuilt(next: ScheduleAssignment[]) {
+    commitSchedule('previous schedule', next)
+    setGeneratedAssignments(cloneAssignmentList(next))
+    setWeekStatus((current) => ({ ...current, [weekStart]: 'on' }))
+  }
+
+  /** For the chat. The draft stays as it is; if it changes while last week loads, there's no preview. */
+  async function previewForChat(request: BuildRequest): Promise<BuildPreview> {
+    const failed = (code: 'notReady' | 'stale' | 'priorFailed' | 'noPriorWeek'): BuildPreview => ({ status: 'failed', reasons: [{ code }] })
+    if (assistantDisabled) return failed('notReady')
+    if (request.strategy !== 'similarWeek') return previewBuild(buildDraft, request, assignments)
+    const prior = await loadPriorWeek(shiftWeek(weekStart, -1)).catch(() => null)
+    if (currentAssistantKey.current !== assistantKey) return failed('stale')
+    if (!prior?.length) return failed(prior ? 'noPriorWeek' : 'priorFailed')
+    return previewBuild(buildDraft, request, prior)
+  }
+
+  function applyFromChat(preview: Extract<BuildPreview, { status: 'ready' }>) {
+    setExternalAvailability(false)
+    changeView('schedule')
+    adjustment.clearReport()
+    commitBuilt(preview.assignments)
+    setExclusions(preview.exclusions)
+    setHourLimits((current) => ({ ...current, [weekStart]: preview.hourLimits }))
+    setDiagnostics(requestsUnconfirmed ? [REQUESTS_UNCONFIRMED] : [])
   }
 
   function reset() {
@@ -1635,10 +1665,11 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
     effectiveSlots:slots.map(slot=>({...slot,date:slot.date??dateForDay(weekStart,slot.day)})),
   }:{}
 
+  const assistantDisabled = isGenerating || adjustment.busy || mutationBusy || ruleProblems.length > 0 || requestDirty || hoursBlocked
   useShareSchedule(requestStation, weekStart && !storeLoading && !storeOffline ? {
     station: requestStation, stationName: restaurantName ?? requestStation, weekStart, draftKey: assistantKey,
     input: { employees: scheduleEmployees, slots, assignments, exclusions }, colors: colorRegistry.current, active,
-    disabled: isGenerating || adjustment.busy || mutationBusy || ruleProblems.length > 0 || requestDirty || hoursBlocked,
+    disabled: assistantDisabled, requestsUnconfirmed, previewBuild: previewForChat, applyBuild: applyFromChat,
     apply: ops => { setExternalAvailability(false); changeView('schedule'); void adjustment.run(input => prepareAssistantOps(input, ops), autoAdjust, 'planning.ai.done') },
     record: (employeeId, date) => { setRequestPrefill({ id: crypto.randomUUID(), employeeId, date }); changeView('requests', true) },
   } : null)
