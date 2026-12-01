@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 
 import { DAYS, PERIODS, dateForDay, formatRoleLabel, formatTimeRange, getEmployeeAvailability } from '@/lib/scheduler'
 import { translate } from '@/lib/internal-tools/i18n'
 import type { Locale } from '@/lib/internal-tools/contracts'
+import type { HourLimits } from '@/lib/scheduler/make'
 import { exclusionKey, type Placement } from '@/lib/scheduler/repair'
 import type { ScheduleWorkspaceProps } from './ScheduleWorkspace'
 import type { AdjustmentReport } from './useDraftAdjustment'
@@ -37,10 +38,11 @@ function GripIcon() {
 /** The panel opens on the left for these days, so it never covers the spot that was clicked. */
 const LATE_DAYS = DAYS.slice(4)
 
-export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy, disabled, report, error, onPlace, exclusions, onRemove, onAllow, onRequest, onEmployee, onAdjust }: {
+export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy, disabled, report, error, onPlace, exclusions, onRemove, onAllow, hourLimits, onRemoveLimit, onRequest, onEmployee, onAdjust }: {
   data: ScheduleWorkspaceProps; locale: Locale; auto: boolean; onAuto: (value: boolean) => void; busy: boolean; disabled: boolean
   report: AdjustmentReport | null; error: string | null; onPlace: (placement: Placement) => void
   exclusions: readonly string[]; onRemove: (slotId: string) => void; onAllow: (key: string) => void
+  hourLimits: HourLimits; onRemoveLimit: (employeeId: string) => void
   onRequest: (employeeId: string, date: string) => void; onEmployee: (employeeId: string) => void; onAdjust: () => void
 }) {
   const visible = useWorkspaceVisible()
@@ -158,6 +160,12 @@ export default function PlanningWorkspace({ data: p, locale, auto, onAuto, busy,
       </span>
       {Math.max(gaps.length, p.visibleIssueCount) > 0 && <button type="button" aria-expanded={panelOpen} onClick={e => reviewFixes(e.currentTarget)}>{t('planning.reviewFixes', { count: Math.max(gaps.length, p.visibleIssueCount) })}</button>}
     </div>
+    {Object.keys(hourLimits).length > 0 && <section className={css.limits} aria-label={t('planning.limits')} data-hour-limits>
+      <strong>{t('planning.limits')}</strong>
+      <ul>{Object.entries(hourLimits).map(([id, hours]) => <li key={id}>{t('planning.limitItem', { name: name(id), hours })}
+        <button type="button" disabled={blocked} aria-label={t('planning.limitRemoveFor', { name: name(id) })} onClick={() => { onRemoveLimit(id); reportRef.current?.focus() }}>{t('planning.limitRemove')}</button>
+      </li>)}</ul>
+    </section>}
     {error && <p role="alert" className={css.error}>{t(error)}</p>}
     {generationReport?.status === 'failed' && <p role="alert" className={css.error}>{t('planning.generationFailed')}</p>}
     {p.layoutMismatch && <div role="alert" className={css.warning}><p>{t('planning.layoutMismatch')}</p><button onClick={p.onReviewRules}>{t('planning.reviewRules')}</button></div>}

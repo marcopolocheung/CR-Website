@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { businessDate } from '../internal-tools/contracts'
 import { exclusionKey, preparePlacement, prepareRemoval, prepareSwap, RepairProblem, type RepairInput } from './repair'
-import { DAYS, PERIODS, type ScheduleAssignment } from './types'
+import { DAYS, PERIODS, type ScheduleAssignment, type ScheduleStrategy, type ShiftPeriod } from './types'
 
 /** What the assistant may propose. Each step goes through the same repair checks as a manual edit. */
 export type AssistantOp =
@@ -24,6 +24,13 @@ export type AssistantIntent = {
   employeeId: string | null; date: string | null; shift: string | null
   otherEmployeeId: string | null; toDate: string | null; toShift: string | null; role: string | null
 }
+
+/** Rules for one build. They can only make the saved rules stricter. */
+export type BuildChange =
+  | { type: 'off'; employeeId: string; date: string; shift: ShiftPeriod | null }
+  | { type: 'maxHours'; employeeId: string; hours: number }
+/** How to build the whole week. The browser runs the scheduler; the model never sees who works when. */
+export type BuildRequest = { strategy: ScheduleStrategy; changes: BuildChange[] }
 
 const id = z.string().min(1).max(128)
 const date = z.string().refine(value => businessDate(value) !== null)

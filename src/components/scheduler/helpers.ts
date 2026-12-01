@@ -1,4 +1,5 @@
 import type { DraftHoursReviews } from '@/lib/scheduler/special-hours'
+import type { HourLimits } from '@/lib/scheduler/make'
 import {
   DAYS,
   calculateScheduleStats,
@@ -60,6 +61,7 @@ export type HistorySnapshot = {
   template: WeeklyStaffingTemplate
   weeks: WeekAssignments
   exclusions: string[]
+  hourLimits: Record<string, HourLimits>
   generatedWeeks: WeekAssignments
   weekStatus: Record<string, WeekStatus>
   diagnostics: string[]
