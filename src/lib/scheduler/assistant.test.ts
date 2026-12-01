@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { sample, slots as fixtureSlots } from '../../components/scheduler-prototype/model'
-import { AssistantStepProblem, prepareAssistantOps, resolveIntents, type AssistantIntent, resolveLookup } from './assistant'
+import { AssistantStepProblem, prepareAssistantOps, resolveBuild, resolveIntents, type AssistantIntent, resolveLookup, type ScheduleDraft } from './assistant'
 import { repairSchedule } from './repair'
 import { validateSchedule } from './validator'
 
@@ -189,4 +189,39 @@ test('a lookup without a usable day or shift asks instead of guessing', () => {
   assert.deepEqual(resolveLookup({ employeeId: null, date: null, shift: null }, lookupDraft), { question: { code: 'needDay' } })
   assert.deepEqual(resolveLookup({ employeeId: 'maria', date: '2027-01-01', shift: null }, lookupDraft), { question: { code: 'needDay' } })
   assert.deepEqual(resolveLookup({ employeeId: 'maria', date: '2026-11-27', shift: 'brunch' }, lookupDraft), { question: { code: 'unclear' } })
+})
+
+// --- Building the week ---
+
+const buildDraft: ScheduleDraft = {
+  weekStart: '2026-11-29',
+  employees: ['maria', 'luis'].map(id => ({ id, name: id, roles: ['server'], active: true })),
+  slots: [{ id: 'mon', day: 'Monday', period: 'AM', role: 'server', label: 'Server', start: 600, end: 960, required: true, date: MON }],
+  assignments: [],
+}
+/** Fields as the model sends them, with every unused one set to null. */
+const change = (type: string, fields: Record<string, unknown>) => ({ type, employeeId: 'maria', date: null, shift: null, hours: null, ...fields })
+
+test('a build request keeps only the fields each change uses', () => {
+  for (const strategy of ['balanced', 'fewestDoubles', 'similarWeek', 'fairHours']) {
+    assert.deepEqual(resolveBuild(strategy, [], buildDraft), { request: { strategy, changes: [] } })
+  }
+  assert.deepEqual(resolveBuild('similarWeek', [
+    change('off', { date: MON, hours: 5, note: 'x' }), change('off', { date: MON, shift: 'AM' }), change('off', { date: MON, shift: 'PM' }),
+    change('maxHours', { employeeId: 'luis', hours: 30, date: MON }), change('maxHours', { hours: 1 }), change('maxHours', { hours: 168 }),
+  ], buildDraft), { request: { strategy: 'similarWeek', changes: [
+    { type: 'off', employeeId: 'maria', date: MON, shift: null }, { type: 'off', employeeId: 'maria', date: MON, shift: 'AM' }, { type: 'off', employeeId: 'maria', date: MON, shift: 'PM' },
+    { type: 'maxHours', employeeId: 'luis', hours: 30 }, { type: 'maxHours', employeeId: 'maria', hours: 1 }, { type: 'maxHours', employeeId: 'maria', hours: 168 },
+  ] } })
+})
+
+test('one change that cannot be used rejects the whole build', () => {
+  const fine = change('maxHours', { employeeId: 'luis', hours: 30 })
+  const asks = (code: string, bad: unknown) => assert.deepEqual(resolveBuild('balanced', [fine, bad], buildDraft), { question: { code } }, JSON.stringify(bad))
+  for (const bad of [change('off', { employeeId: 'ghost', date: MON }), change('off', { employeeId: null, date: MON }), change('off', { date: MON, shift: 'brunch' }),
+    change('mustWork', { date: MON }), change('maxHours', { hours: 0.5 }), change('maxHours', { hours: 169 }), change('maxHours', {}), change('maxHours', { hours: '30' }), change('maxHours', { hours: Infinity }), null, 'off']) asks('unclear', bad)
+  for (const date of [null, '2027-01-01']) asks('needDay', change('off', { date }))
+  for (const strategy of ['cheapest', '', undefined, null, 3]) assert.deepEqual(resolveBuild(strategy, [], buildDraft), { question: { code: 'unclear' } })
+  assert.deepEqual(resolveBuild('balanced', Array(21).fill(fine), buildDraft), { question: { code: 'unclear' } })
+  assert('request' in resolveBuild('balanced', Array(20).fill(fine), buildDraft))
 })

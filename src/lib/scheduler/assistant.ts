@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { businessDate } from '../internal-tools/contracts'
 import { exclusionKey, preparePlacement, prepareRemoval, prepareSwap, RepairProblem, type RepairInput } from './repair'
-import { DAYS, PERIODS, type ScheduleAssignment, type ScheduleStrategy, type ShiftPeriod } from './types'
+import { DAYS, PERIODS, SCHEDULE_STRATEGIES, type ScheduleAssignment, type ScheduleStrategy, type ShiftPeriod } from './types'
 
 /** What the assistant may propose. Each step goes through the same repair checks as a manual edit. */
 export type AssistantOp =
@@ -11,7 +11,7 @@ export type AssistantOp =
   | { type: 'swap'; slotId: string; otherSlotId: string }
 /** What the code needs to ask when the request doesn't match exactly one thing in the draft. */
 export type AssistantQuestion = {
-  code: 'unclear' | 'needDay' | 'needShift' | 'notWorking' | 'whichShift' | 'whichPosition' | 'noOpen'
+  code: 'unclear' | 'needDay' | 'needShift' | 'notWorking' | 'whichShift' | 'whichPosition' | 'noOpen' | 'buildOnly'
   employeeId?: string; date?: string; shift?: string | null
 }
 export type AssistantProposal = { reply: string; operations: AssistantOp[]; question?: AssistantQuestion }
@@ -107,6 +107,32 @@ export function resolveIntents(intents: readonly AssistantIntent[], draft: {
     if (!(error instanceof NeedsAnswer)) throw error
     return { operations: [], question: error.question }
   }
+}
+
+const MAX_BUILD_CHANGES = 20
+
+/** Checks the model's build. One change that can't be used rejects them all, so a build never leaves part of a request out. */
+export function resolveBuild(strategy: unknown, changes: readonly unknown[], draft: ScheduleDraft): { request: BuildRequest } | { question: AssistantQuestion } {
+  const unclear = { question: { code: 'unclear' as const } }
+  const picked = SCHEDULE_STRATEGIES.find(known => known === strategy)
+  if (!picked || changes.length > MAX_BUILD_CHANGES) return unclear
+  const request: BuildRequest = { strategy: picked, changes: [] }
+  for (const raw of changes) {
+    const { type, employeeId, date, shift, hours } = (raw ?? {}) as Record<string, unknown>
+    const employee = draft.employees.find(e => e.id === employeeId)
+    if (!employee) return unclear
+    if (type === 'maxHours') {
+      if (typeof hours !== 'number' || !(hours >= 1 && hours <= 168)) return unclear
+      request.changes.push({ type, employeeId: employee.id, hours })
+    } else if (type === 'off') {
+      const period = PERIODS.find(known => known === shift) ?? null
+      if (shift != null && !period) return unclear
+      const day = draft.slots.find(slot => slot.date === date)?.date
+      if (!day) return { question: { code: 'needDay' } }
+      request.changes.push({ type, employeeId: employee.id, date: day, shift: period })
+    } else return unclear
+  }
+  return { request }
 }
 
 /** The spots that answer a question about hours. With employeeId, only theirs. Without it, everyone's, including open spots. */

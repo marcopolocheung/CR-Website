@@ -6,6 +6,7 @@ address, then run: python scripts/test-schedule-build-chat.py --url http://127.0
 
 import argparse
 import importlib.util
+import json
 import re
 from pathlib import Path
 from urllib.parse import urlparse
@@ -235,12 +236,152 @@ def check_buttons(browser, url, artifacts):
         finish(context, errors)
 
 
+def build_reply(*changes, strategy='similarWeek'):
+    def reply(body):
+        ready = [{**change, 'date': chats.day_of(body, change['date'])} if 'date' in change else change for change in changes]
+        return 200, [{'kind': 'build', 'request': {'strategy': strategy, 'changes': ready}}]
+    return reply
+
+
+def limits(page):
+    return page.locator('[data-hour-limits]')
+
+
+def check_typed(browser, url, artifacts):
+    off = {'type': 'off', 'employeeId': 'fixture-ana', 'date': 'Friday', 'shift': None}
+    at_most = {'type': 'maxHours', 'employeeId': 'fixture-ana', 'hours': 18}
+    context, page, store, errors = start(browser, url, reply=build_reply(off, at_most))
+    # Last week is in memory once it has been built here.
+    page.get_by_role('button', name='Next week', exact=True).click()
+    expect(fixtures.filled_cells(page)).to_have_count(0)
+    before = chats.board(page)
+    chat = chats.open_chat(page)
+    chats.say(chat, 'Like last week, but Ana is off Friday and gets at most 18 hours')
+    card = cards(chat)
+    expect(card).to_contain_text('Like last week')
+    expect(card).to_contain_text(re.compile('Ana Sample.*is off: Fri, '))
+    expect(card).to_contain_text(re.compile('Ana Sample.*: at most.*18.*hours'))
+    expect(card).to_contain_text('Same as last week:')
+    sent = store.sent[0]
+    assert sent['supports'] == ['build'] and len(store.sent) == 1, sent
+    assert 'recurringAvailability' not in str(sent) and 'maxDaysPerWeek' not in str(sent), sent
+    assert chats.board(page) == before
+    expect(limits(page)).to_have_count(0)
+    page.screenshot(path=str(artifacts / 'build-typed-desktop.png'))
+    apply_button(chat).click()
+    expect(fixtures.filled_cells(page)).to_have_count(7)
+    after = chats.board(page)
+    assert friday(page) == 'fixture-ben' and list(after.values()).count('fixture-ana') == 3, after
+    expect(limits(page)).to_contain_text('Ana Sample: at most 18 hours')
+    # Follow-ups include the request, but not who works when.
+    card.locator('summary').click()
+    expect(card.locator('[data-slot]').first).to_be_visible()
+    store.reply = lambda body: (200, [{'kind': 'text', 'text': 'I can help with schedule changes.'}])
+    chats.say(chat, 'Thanks')
+    expect(chats.replies(chat)).to_have_count(2)
+    recent = store.sent[1]['history'][1]['text']
+    assert 'Like last week' in recent and 'is off' in recent and '18' in recent and 'Applied' in recent, recent
+    assert 'Ben' not in recent and '→' not in recent, recent
+    chat.get_by_role('button', name='Close chat', exact=True).click()
+    page.screenshot(path=str(artifacts / 'hour-limits-desktop.png'))
+
+    # One Undo restores the assignments, marks and limits together.
+    undo(page)
+    assert chats.board(page) == before
+    expect(limits(page)).to_have_count(0)
+    page.locator('[id^="planning-person-friday-am-"]').first.click()
+    expect(page.get_by_role('button', name='Allow again', exact=True)).to_have_count(0)
+    page.keyboard.press('Escape')
+    assert not store.writes
+    finish(context, errors)
+
+    # The limit stays with its week. Remove takes it away without rebuilding, and Undo brings it back.
+    context, page, store, errors = start(browser, url, reply=build_reply(at_most, strategy='balanced'))
+    chat = chats.open_chat(page)
+    chats.say(chat, 'Build the week with Ana at 18 hours at most')
+    apply_button(chat).click()
+    expect(limits(page)).to_be_visible()
+    chat.get_by_role('button', name='Close chat', exact=True).click()
+    built = chats.board(page)
+    page.get_by_role('button', name='Next week', exact=True).click()
+    expect(limits(page)).to_have_count(0)
+    page.get_by_role('button', name='Previous week', exact=True).click()
+    remove = limits(page).get_by_role('button', name='Remove the hour limit for Ana Sample', exact=True)
+    assert remove.bounding_box()['height'] >= 44
+    remove.click()
+    expect(limits(page)).to_have_count(0)
+    expect(page.locator('#planning-review')).to_be_focused()
+    assert chats.board(page) == built
+    undo(page)
+    expect(limits(page)).to_be_visible()
+    # Build week follows it too.
+    build_week(page)
+    expect(fixtures.filled_cells(page)).to_have_count(7)
+    assert list(chats.board(page).values()).count('fixture-ana') == 3
+    page.locator('summary', has_text='More actions').last.click()
+    page.get_by_role('button', name='Start over', exact=True).click()
+    page.get_by_role('group', name=re.compile('Restore the starting setup')).get_by_role('button', name='Start over', exact=True).click()
+    expect(limits(page)).to_have_count(0)
+    undo(page)
+    expect(limits(page)).to_contain_text('Ana Sample: at most 18 hours')
+
+    # Publishing and saving staff never include the limit.
+    schedule = page.locator('#scheduler-panel-schedule')
+    schedule.get_by_role('button', name='Publish to staff', exact=True).click()
+    page.get_by_role('button', name='Publish', exact=True).click()
+    expect(page.get_by_text('Published. Staff now see this week.', exact=True)).to_be_visible()
+    page.get_by_role('button', name='Close', exact=True).first.click()
+    fixtures.staff_tab(page).click()
+    settings = page.locator('#scheduler-panel-settings')
+    settings.get_by_role('button', name='Edit Ana Sample', exact=True).click()
+    settings.get_by_label('Max days (1–7)').fill('5')
+    settings.get_by_role('button', name='Save changes', exact=True).click()
+    expect(settings.get_by_role('button', name='Save changes', exact=True)).to_be_disabled()
+    saved = {key[0]: json.dumps(body) for key, body in store.saved.items()}
+    assert any(path.startswith('/api/schedule/') for path in saved) and '/api/employees' in saved, list(saved)
+    assert '"maxDaysPerWeek": 5' in saved['/api/employees'], saved['/api/employees']
+    assert not any('maxHoursPerWeek' in body or 'hourLimits' in body for body in saved.values()), saved
+    finish(context, errors)
+
+    # Ana at 12 hours leaves only 6 of the 7 spots covered, so there's no preview.
+    context, page, store, errors = start(browser, url, reply=build_reply({**at_most, 'hours': 12}, strategy='balanced'))
+    before = chats.board(page)
+    chat = chats.open_chat(page)
+    chats.say(chat, 'Build the week with Ana at 12 hours at most')
+    expect(cards(chat)).to_contain_text('No schedule was found. One may still exist.')
+    expect(apply_button(chat)).to_have_count(0)
+    assert chats.board(page) == before
+    expect(limits(page)).to_have_count(0)
+    page.screenshot(path=str(artifacts / 'build-failed-desktop.png'))
+    finish(context, errors)
+
+    # Other answers in the same message stay, in order. Requests it can't build in full are questions.
+    def mixed(body):
+        status, parts = build_reply(at_most, strategy='balanced')(body)
+        return status, [*parts, {'kind': 'shifts', 'date': chats.day_of(body, 'Friday'), 'slotIds': []}]
+    context, page, store, errors = start(browser, url, reply=mixed)
+    chat = chats.open_chat(page)
+    chats.say(chat, "Build it with Ana at 18 hours. Who's working Friday?")
+    expect(cards(chat)).to_be_visible()
+    text = chats.replies(chat).last.inner_text()
+    assert text.index('Changed spots') < text.index('No shifts'), text
+    store.reply = lambda body: (200, [{'kind': 'question', 'question': {'code': 'buildOnly'}}])
+    chats.say(chat, 'Build it and make Ana work Friday')
+    expect(chats.replies(chat).last).to_contain_text('I can only give people time off or lower their weekly hours')
+    # An older Worker answers in words.
+    store.reply = lambda body: (200, [{'kind': 'text', 'text': "I can't build schedules."}])
+    chats.say(chat, 'Build the week')
+    expect(chats.replies(chat).last).to_contain_text("I can't build schedules.")
+    expect(chat.get_by_label('Message', exact=True)).to_be_enabled()
+    finish(context, errors)
+
+
 def finish(context, errors):
     chats.finish(context, errors)
 
 
 if __name__ == '__main__':
-    checks = {'buttons': check_buttons}
+    checks = {'buttons': check_buttons, 'typed': check_typed}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url', default='http://127.0.0.1:3010')
     parser.add_argument('--artifacts', default='/tmp/cr-build-chat')

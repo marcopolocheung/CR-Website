@@ -24,7 +24,8 @@ import styles from './assistant-chat.module.css'
 type Sent = Pick<ScheduleSource, 'station' | 'stationName' | 'weekStart' | 'draftKey' | 'colors'> & {
   employees: readonly Employee[]; slots: readonly StaffingSlot[]; assignments: readonly ScheduleAssignment[]
 }
-type Part = ChatPart | BuiltPart
+/** The Worker's build requests become previews before they're shown. */
+type Part = Exclude<ChatPart, { kind: 'build' }> | BuiltPart
 type Message =
   | { id: number; from: 'manager'; text: string; sent: Sent | null }
   | { id: number; from: 'assistant'; parts: Part[]; sent: Sent | null; applied: readonly number[] }
@@ -208,7 +209,13 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     setMessages(list => [...list, { id: nextId.current++, from: 'manager', text: message, sent }])
     setText(''); setFailure(null); setBusy(true)
     try {
-      const parts = await sendChat({ text: message, to: localToday(), history: recent, draft: draftFor(sent) }, token)
+      const reply = await sendChat({ text: message, to: localToday(), history: recent, draft: draftFor(sent), supports: ['build'] }, token)
+      const parts: Part[] = []
+      for (const part of reply) {
+        // New chat or a lock can happen during any wait, and the answer is dropped.
+        if (current !== run.current) return
+        parts.push(part.kind !== 'build' ? part : sent ? await runBuild(part.request, sent) : { kind: 'openStation' })
+      }
       if (current !== run.current) return
       addReply(parts, sent)
     } catch (caught) {
