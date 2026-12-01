@@ -3,7 +3,7 @@ import test from 'node:test'
 import { expandTemplate, seedTemplate } from '../../lib/scheduler/data'
 import { seedEmployees } from '../../lib/scheduler/seed-crews'
 import { validateSchedule, type Employee, type StaffingSlot } from '../../lib/scheduler'
-import { buildMovePreview, candidatesForSlot, createEmployeeId, layoutStorageKey, parseMaxHours, proposeMovedAssignments, readLayoutPreference, spotStatus, unassignableReason } from './helpers'
+import { buildMovePreview, candidatesForSlot, createEmployeeId, diagnosticLabel, layoutStorageKey, parseMaxHours, proposeMovedAssignments, readLayoutPreference, spotStatus, unassignableReason } from './helpers'
 
 const slots = expandTemplate(seedTemplate, '2026-10-11')
 const [first, second] = slots
@@ -168,4 +168,11 @@ test('max hours: blank is no limit, otherwise whole hours from 1 to 80', () => {
   assert.equal(parseMaxHours('0'), 1)
   assert.equal(parseMaxHours('200'), 80)
   assert.equal(parseMaxHours('12.5'), 12)
+})
+
+test('a search that ran out says none was found, not that none exists, and names what can block it', () => {
+  const label = diagnosticLabel({ code: 'search_exhausted', message: 'ran out' }, '2026-11-29')
+  assert.doesNotMatch(label, /no way|impossible/i)
+  assert.match(label, /one may still exist/i)
+  for (const cause of [/not picked/i, /hour limit/i, /Keep/]) assert.match(label, cause)
 })

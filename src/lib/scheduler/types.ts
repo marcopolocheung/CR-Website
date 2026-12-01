@@ -34,6 +34,9 @@ export const KITCHEN_ROLES_CR03 = ['cook', 'line-cook', 'fried-rice', 'dishwashe
  */
 export const ROLES: readonly string[] = Array.from(new Set([...DINING_ROLES, ...KITCHEN_ROLES]))
 
+export const SCHEDULE_STRATEGIES = ['balanced', 'fewestDoubles', 'similarWeek', 'fairHours'] as const
+export type ScheduleStrategy = (typeof SCHEDULE_STRATEGIES)[number]
+
 export type DayOfWeek = (typeof DAYS)[number]
 export type ShiftPeriod = (typeof PERIODS)[number]
 export const DEFAULT_PRIORITY = 3

@@ -386,3 +386,89 @@ test('unknown people, missing days and off-topic messages never become changes o
     assert.equal((await chat(env, chatBody('x'))).status, 502)
   })
 })
+
+// --- Building the week ---
+
+const buildBody = (text: string, extra: Record<string, unknown> = {}) => chatBody(text, { supports: ['build'], ...extra })
+const build = (extra: Record<string, unknown> = {}) => read({ aboutSchedule: true, buildStrategy: 'similarWeek', buildOther: false, buildChanges: [
+  { type: 'off', employeeId: 'e1', date: '2026-11-27', shift: null, hours: null }, { type: 'maxHours', employeeId: 'e2', date: null, shift: null, hours: 30 }], ...extra })
+const buildPart = { kind: 'build', request: { strategy: 'similarWeek', changes: [
+  { type: 'off', employeeId: 'e1', date: '2026-11-27', shift: null }, { type: 'maxHours', employeeId: 'e2', hours: 30 }] } }
+
+test('a build takes one AI call, which only picks the strategy and changes', async () => {
+  const env = mockEnv()
+  saveCashDays(env)
+  await withReplies([build()], async sent => {
+    const { status, body } = await chat(env, buildBody('Like last week, Ana off Friday, Kevin at most 30'))
+    assert.equal(status, 200)
+    assert.deepEqual(body.parts, [buildPart])
+    assert.equal(sent.length, 1)
+    // The same data as any other schedule message: no assignments, and nothing about what the site supports.
+    assert.deepEqual(Object.keys(sent[0].content).sort(), ['cashDates', 'dates', 'employees', 'message', 'positions', 'recent', 'today'])
+    assert(!JSON.stringify(sent[0].content).includes('s1'))
+  })
+})
+
+test('a build that asks for anything else is never made in part', async () => {
+  const parts = async (reply: Record<string, unknown>, body: unknown = buildBody('x')) => withReplies([reply], async () => (await chat(mockEnv(), body)).body.parts)
+  const asks = (code: string) => [{ kind: 'question', question: { code } }]
+  assert.deepEqual(await parts(build({ operations: [callout] })), asks('buildOnly'))
+  assert.deepEqual(await parts(build({ buildOther: true })), asks('buildOnly'))
+  assert.deepEqual(await parts(build({ buildOther: undefined })), asks('buildOnly'))
+  assert.deepEqual(await parts(build({ buildStrategy: null })), asks('unclear'))
+  assert.deepEqual(await parts(build({ buildStrategy: 'cheapest' })), asks('unclear'))
+  assert.deepEqual(await parts(build({ buildChanges: [{ type: 'off', employeeId: 'ghost', date: '2026-11-27', shift: null, hours: null }] })), asks('unclear'))
+  assert.deepEqual(await parts(build(), buildBody('x', { draft: null })), [{ kind: 'openStation' }])
+  assert.deepEqual(await parts(read({ buildStrategy: 'balanced', buildChanges: [], buildOther: false }), buildBody('x', { draft: null })), [{ kind: 'openStation' }])
+})
+
+test('a build reply without a usable list of changes is an error, not a build without them', async () => {
+  for (const buildChanges of [undefined, null, 'none', ['off'], [null]]) {
+    await withReplies([build({ buildChanges })], async () => assert.equal((await chat(mockEnv(), buildBody('x'))).status, 502, JSON.stringify(buildChanges)))
+  }
+})
+
+test('sites from before builds get a question they can show', async () => {
+  for (const supports of [undefined, [], ['something-newer']]) {
+    await withReplies([build()], async () => {
+      assert.deepEqual((await chat(mockEnv(), chatBody('x', supports ? { supports } : {}))).body.parts, [{ kind: 'question', question: { code: 'unclear' } }])
+    })
+  }
+  // A newer site can list things this Worker doesn't know yet.
+  await withReplies([build()], async () => assert.deepEqual((await chat(mockEnv(), buildBody('x', { supports: ['build', 'something-newer'] }))).body.parts, [buildPart]))
+  // Replies without any build fields work as before.
+  await withReplies([read({ reply: 'Ana is off Friday.', operations: [callout], aboutSchedule: true })], async () => {
+    assert.deepEqual((await chat(mockEnv(), buildBody('x'))).body.parts.map(p => p.kind), ['schedule'])
+  })
+})
+
+test('a build can come with a lookup and a cash question', async () => {
+  const env = mockEnv()
+  saveCashDays(env)
+  const extra = { lookups: [{ employeeId: null, date: '2026-11-27', shift: null }], cashQuestion: 'Was CR3 short?' }
+  await withReplies([build(extra), { answer: 'Yes.', figures: [] }], async sent => {
+    assert.deepEqual((await chat(env, buildBody('all three'))).body.parts.map(p => p.kind), ['build', 'shifts', 'cash'])
+    assert.equal(sent.length, 2)
+  })
+  // The other answers still come back when the build needs a question.
+  await withReplies([build({ ...extra, buildOther: true }), { answer: 'Yes.', figures: [] }], async () => {
+    assert.deepEqual((await chat(env, buildBody('all three'))).body.parts.map(p => p.kind), ['question', 'shifts', 'cash'])
+  })
+})
+
+// --- Answering "AM or PM?" ---
+
+test('only AM or PM questions about a change come with what is needed to answer them', async () => {
+  const double = { ...openDraft, slots: [...openDraft.slots, { ...openDraft.slots[0], id: 's2', period: 'PM', start: 960, end: 1260 }],
+    assignments: [...openDraft.assignments, { slotId: 's2', employeeId: 'e1' }] }
+  const parts = async (reply: Record<string, unknown>) =>
+    withReplies([read({ aboutSchedule: true, ...reply })], async () => (await chat(mockEnv(), buildBody('x', { draft: double }))).body.parts)
+  const remove = { ...callout, type: 'remove' }
+  const place = { ...callout, type: 'place', employeeId: 'e2', date: null, toDate: '2026-11-27' }
+  assert.deepEqual(await parts({ operations: [remove] }),
+    [{ kind: 'question', question: { code: 'whichShift', employeeId: 'e1', date: '2026-11-27', shift: null }, intents: [remove] }])
+  assert.deepEqual(await parts({ operations: [place] }), [{ kind: 'question', question: { code: 'needShift', employeeId: 'e2', date: '2026-11-27' }, intents: [place] }])
+  assert.deepEqual(await parts({ operations: [{ ...remove, employeeId: 'e2' }] }),
+    [{ kind: 'question', question: { code: 'notWorking', employeeId: 'e2', date: '2026-11-27', shift: null } }])
+  assert.deepEqual(await parts({ lookups: [{ employeeId: null, date: null, shift: null }] }), [{ kind: 'question', question: { code: 'needDay' } }])
+})

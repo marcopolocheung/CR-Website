@@ -1,7 +1,8 @@
 'use client'
 
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
-import type { AssistantOp } from '@/lib/scheduler/assistant'
+import type { AssistantOp, BuildRequest } from '@/lib/scheduler/assistant'
+import type { BuildPreview } from '@/lib/scheduler/make'
 import type { RepairInput } from '@/lib/scheduler/repair'
 
 /** The draft a station shares with the chat. The chat can only change it through apply, like any manual edit. */
@@ -18,6 +19,12 @@ export type ScheduleSource = {
   disabled: boolean
   apply: (ops: AssistantOp[]) => void
   record: (employeeId: string, date: string) => void
+  /** Time-off approvals couldn't be checked with the server, so one may be missing. */
+  requestsUnconfirmed: boolean
+  /** Builds the week without changing the draft. No AI is involved. */
+  previewBuild: (request: BuildRequest) => Promise<BuildPreview>
+  /** Replaces the draft with a preview, as one Undo step. */
+  applyBuild: (preview: Extract<BuildPreview, { status: 'ready' }>) => void
 }
 type Snapshot = { sources: ReadonlyMap<string, ScheduleSource>; latest: string | null }
 
@@ -57,7 +64,9 @@ export function useShareSchedule(station: string, source: ScheduleSource | null)
       ...source,
       apply: ops => latest.current?.apply(ops),
       record: (employeeId, date) => latest.current?.record(employeeId, date),
+      previewBuild: async request => latest.current?.previewBuild(request) ?? { status: 'failed', reasons: [{ code: 'stale' }] },
+      applyBuild: preview => latest.current?.applyBuild(preview),
     })
-  }, [sources, station, !source, source?.draftKey, source?.active, source?.disabled, source?.stationName])
+  }, [sources, station, !source, source?.draftKey, source?.active, source?.disabled, source?.stationName, source?.requestsUnconfirmed])
   useEffect(() => () => sources.set(station, null), [sources, station])
 }

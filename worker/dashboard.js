@@ -97,6 +97,7 @@ var KITCHEN_ROLES = [
   "manager"
 ];
 var ROLES = Array.from(/* @__PURE__ */ new Set([...DINING_ROLES, ...KITCHEN_ROLES]));
+var SCHEDULE_STRATEGIES = ["balanced", "fewestDoubles", "similarWeek", "fairHours"];
 var ROLE_SLUG_RE = /^[a-z0-9-]{1,40}$/;
 function isValidRoleSlug(value) {
   return typeof value === "string" && ROLE_SLUG_RE.test(value);
@@ -16759,7 +16760,7 @@ function undeclaredConstraint(member) {
 }
 __name(undeclaredConstraint, "undeclaredConstraint");
 function foldObjects(members2) {
-  const objects = [];
+  const objects2 = [];
   for (const member of members2) {
     if (typeof member !== "object" || member.type !== "object")
       return null;
@@ -16767,16 +16768,16 @@ function foldObjects(members2) {
       if (!FOLDABLE_KEYS.has(key2))
         return null;
     }
-    objects.push(member);
+    objects2.push(member);
   }
   const properties = {};
   const required2 = /* @__PURE__ */ new Set();
-  for (const object5 of objects) {
+  for (const object5 of objects2) {
     for (const key2 in object5.properties) {
       if (Object.prototype.hasOwnProperty.call(properties, key2))
         continue;
       const parts2 = [];
-      for (const other of objects) {
+      for (const other of objects2) {
         const part = other.properties?.[key2] ?? undeclaredConstraint(other);
         if (part === null || part === void 0)
           continue;
@@ -16792,11 +16793,11 @@ function foldObjects(members2) {
   const folded = { type: "object", properties };
   if (required2.size)
     folded.required = [...required2];
-  if (objects.every((object5) => object5.additionalProperties === false)) {
+  if (objects2.every((object5) => object5.additionalProperties === false)) {
     folded.additionalProperties = false;
   } else {
     const constraints = [];
-    for (const object5 of objects) {
+    for (const object5 of objects2) {
       const constraint = undeclaredConstraint(object5);
       if (constraint && !constraints.some((seen) => JSON.stringify(seen) === JSON.stringify(constraint)))
         constraints.push(constraint);
@@ -20806,32 +20807,38 @@ var scheduleDraftSchema = external_exports.object({
   assignments: external_exports.array(external_exports.object({ slotId: id, employeeId: id, locked: external_exports.boolean().optional() })).max(200)
 });
 var scheduleAssistantRequestSchema = scheduleDraftSchema.extend({ text: external_exports.string().trim().min(1).max(500) });
+var asksForShift = /* @__PURE__ */ __name((question) => question?.code === "needShift" || question?.code === "whichShift", "asksForShift");
 var NeedsAnswer = class extends Error {
-  constructor(question) {
+  constructor(question, field) {
     super(question.code);
     this.question = question;
+    this.field = field;
   }
   static {
     __name(this, "NeedsAnswer");
   }
 };
 function resolveIntents(intents, draft) {
+  return resolveWithMissing(intents, draft).resolved;
+}
+__name(resolveIntents, "resolveIntents");
+function resolveWithMissing(intents, draft) {
   const holder = new Map(draft.assignments.map((a) => [a.slotId, a.employeeId]));
   const taken = /* @__PURE__ */ new Set();
-  const ask2 = /* @__PURE__ */ __name((question) => {
-    throw new NeedsAnswer(question);
+  const ask2 = /* @__PURE__ */ __name((question, field) => {
+    throw new NeedsAnswer(question, field);
   }, "ask");
   const day = /* @__PURE__ */ __name((value) => value && draft.slots.some((s) => s.date === value) ? value : ask2({ code: "needDay" }), "day");
   const period = /* @__PURE__ */ __name((value) => value == null ? null : PERIODS.some((p) => p === value) ? value : ask2({ code: "unclear" }), "period");
   const on = /* @__PURE__ */ __name((date6, shift) => draft.slots.filter((s) => s.date === date6 && (!shift || s.period === shift)), "on");
-  const spotOf = /* @__PURE__ */ __name((employeeId, date6, shift) => {
+  const spotOf = /* @__PURE__ */ __name((employeeId, date6, shift, field) => {
     const found = on(date6, shift).filter((s) => holder.get(s.id) === employeeId);
     if (found.length === 1) return found[0].id;
-    return ask2({ code: !found.length ? "notWorking" : shift ? "unclear" : "whichShift", employeeId, date: date6, shift });
+    return ask2({ code: !found.length ? "notWorking" : shift ? "unclear" : "whichShift", employeeId, date: date6, shift }, found.length && !shift ? field : void 0);
   }, "spotOf");
   const destination = /* @__PURE__ */ __name((employeeId, otherEmployeeId, date6, shift, role) => {
-    if (otherEmployeeId) return spotOf(otherEmployeeId, date6, shift);
-    if (!shift) return ask2({ code: "needShift", employeeId, date: date6 });
+    if (otherEmployeeId) return spotOf(otherEmployeeId, date6, shift, "toShift");
+    if (!shift) return ask2({ code: "needShift", employeeId, date: date6 }, "toShift");
     const open2 = on(date6, shift).filter((s) => !holder.get(s.id) && !taken.has(s.id) && (!role || s.role === role));
     if (!open2.length) return ask2({ code: "noOpen", employeeId, date: date6, shift });
     if (new Set(open2.map((s) => s.role)).size > 1) return ask2({ code: "whichPosition", employeeId, date: date6, shift });
@@ -20844,10 +20851,10 @@ function resolveIntents(intents, draft) {
     const date6 = intent.date ?? null, toDate = intent.toDate ?? null;
     if (!employeeId) return ask2({ code: "unclear" });
     if (type === "callout") return { type, employeeId, date: day(date6) };
-    if (type === "remove") return { type, slotId: spotOf(employeeId, day(date6), shift) };
+    if (type === "remove") return { type, slotId: spotOf(employeeId, day(date6), shift, "shift") };
     if (type === "swap") {
       if (!otherEmployeeId || otherEmployeeId === employeeId) return ask2({ code: "unclear" });
-      return { type, slotId: spotOf(employeeId, day(date6 ?? toDate), shift), otherSlotId: spotOf(otherEmployeeId, day(toDate ?? date6), toShift) };
+      return { type, slotId: spotOf(employeeId, day(date6 ?? toDate), shift, "shift"), otherSlotId: spotOf(otherEmployeeId, day(toDate ?? date6), toShift, "toShift") };
     }
     if (type === "place") {
       const at = toDate ?? date6, when = toShift ?? shift;
@@ -20855,18 +20862,47 @@ function resolveIntents(intents, draft) {
       return { type, slotId: destination(employeeId, otherEmployeeId, day(at), when, role), employeeId };
     }
     if (type !== "move") return ask2({ code: "unclear" });
-    const fromSlotId = spotOf(employeeId, day(date6), shift);
+    const fromSlotId = spotOf(employeeId, day(date6), shift, "shift");
     const slotId = destination(employeeId, otherEmployeeId, day(toDate ?? date6), toShift, role);
     return slotId === fromSlotId ? ask2({ code: "unclear" }) : { type: "place", slotId, employeeId, fromSlotId };
   }, "resolve");
+  const operations = [];
   try {
-    return { operations: intents.map(resolve) };
+    for (const intent of intents) operations.push(resolve(intent));
+    return { resolved: { operations } };
   } catch (error62) {
     if (!(error62 instanceof NeedsAnswer)) throw error62;
-    return { operations: [], question: error62.question };
+    return {
+      resolved: { operations: [], question: error62.question },
+      ...error62.field ? { missing: { index: operations.length, field: error62.field } } : {}
+    };
   }
 }
-__name(resolveIntents, "resolveIntents");
+__name(resolveWithMissing, "resolveWithMissing");
+var MAX_BUILD_CHANGES = 20;
+function resolveBuild(strategy, changes, draft) {
+  const unclear = { question: { code: "unclear" } };
+  const picked = SCHEDULE_STRATEGIES.find((known) => known === strategy);
+  if (!picked || changes.length > MAX_BUILD_CHANGES) return unclear;
+  const request = { strategy: picked, changes: [] };
+  for (const raw of changes) {
+    const { type, employeeId, date: date6, shift, hours } = raw ?? {};
+    const employee = draft.employees.find((e) => e.id === employeeId);
+    if (!employee) return unclear;
+    if (type === "maxHours") {
+      if (typeof hours !== "number" || !(hours >= 1 && hours <= 168)) return unclear;
+      request.changes.push({ type, employeeId: employee.id, hours });
+    } else if (type === "off") {
+      const period = PERIODS.find((known) => known === shift) ?? null;
+      if (shift != null && !period) return unclear;
+      const day = draft.slots.find((slot) => slot.date === date6)?.date;
+      if (!day) return { question: { code: "needDay" } };
+      request.changes.push({ type, employeeId: employee.id, date: day, shift: period });
+    } else return unclear;
+  }
+  return { request };
+}
+__name(resolveBuild, "resolveBuild");
 function resolveLookup({ employeeId, date: date6, shift }, draft) {
   if (date6 ? !draft.slots.some((s) => s.date === date6) : !employeeId) return { question: { code: "needDay" } };
   if (shift && !PERIODS.some((p) => p === shift)) return { question: { code: "unclear" } };
@@ -21088,7 +21124,7 @@ async function proposeScheduleChanges(ai, draft) {
 }
 __name(proposeScheduleChanges, "proposeScheduleChanges");
 var CHAT_SYSTEM = `You read a restaurant manager's chat message and say exactly what it asks for. One message can ask for several things. The app finds the spots, hours and cash records. You don't see who works when or any cash records, so never guess them or say someone has no shift.
-message is the new message. recent is the conversation before it, oldest first. Use recent only to understand message. A short reply such as "PM" completes the request the assistant just asked about. "What about CR2?" or "And Sunday?" asks the last question again with that change. Never repeat an earlier change unless message asks for it again.
+message is the new message. recent is the conversation before it, oldest first. Use recent only to understand message. A short reply such as "PM" completes the request the assistant just asked about. "What about CR2?" or "And Sunday?" asks the last question again with that change. Except for builds, never repeat an earlier change unless message asks for it again.
 
 operations: schedule changes that message asks for, including call-outs. Otherwise [].
 ${SCHEDULE_RULES}
@@ -21099,12 +21135,27 @@ lookups: questions about who works or what hours someone works, such as "Who's w
 cashQuestion: what message asks about cash for stores CR2 and CR3: drawers, cashiers' cash, deposits, turn-in, Z reports, or being over or short. Write it as one complete question in the language of message, keeping everything from the last question that message doesn't change. For example, after "How much did CR2 turn in on Nov 3?", "And CR3?" becomes "How much did CR3 turn in on Nov 3?". Leave out anything about the schedule. Don't answer it. Otherwise null.
 cashDate: when cashQuestion is about one day, that day's date, copied exactly from cashDates. A weekday, "today" or "yesterday" means its newest date there. If message only follows up on the last cash question, use that question's date. Otherwise null.
 
+buildStrategy: set only when message asks to build, make or redo the whole week's schedule, or follows up on the last build request. Use "similarWeek" for like last week, "fewestDoubles" for fewer double shifts, "fairHours" for similar hours for everyone, and otherwise "balanced". Changing one person or shift isn't a build. Otherwise null.
+buildChanges: limits to use in that build. "off" means employeeId can't work on date, or only can't work shift if one is named. "maxHours" means employeeId works at most hours that week. Use only the ids and dates given. Set unused fields to null. Put days off for a build here, not in operations. Without a build, return [].
+buildOther: true if the build also needs anything buildStrategy and buildChanges can't say, such as a required shift, more hours, a pay rule, a swap, or an unclear person or day. Never leave part of the request out without setting this to true. Otherwise false.
+If message changes the last build request, return that whole build again with the change, even if it was applied. This is the only time to repeat an earlier change.
+
 aboutSchedule: true when message is about the schedule, including who works or their hours, even if you can't tell the person or day.
-reply: one short sentence in the language of message (English or Spanish). For operations, restate what was asked. Otherwise ask for what's missing, or say you can help with schedule changes, who's working and saved cash days. Don't answer cash questions or say a change has been made.`;
+reply: one short sentence in the language of message (English or Spanish). For operations, restate what was asked. Otherwise ask for what's missing, or say you can help with schedule changes, schedule previews, who's working and saved cash days. Don't answer cash questions or say a change has been made.`;
 var lookupSchema = objectSchema({ employeeId: nullable2("string"), date: nullable2("string"), shift: nullable2("string") });
+var buildChangeSchema = objectSchema({
+  type: { type: "string", enum: ["off", "maxHours"] },
+  employeeId: nullable2("string"),
+  date: nullable2("string"),
+  shift: nullable2("string"),
+  hours: nullable2("number")
+});
 var chatSchema = objectSchema({
   operations: { type: "array", items: operationSchema },
   lookups: { type: "array", items: lookupSchema },
+  buildStrategy: nullable2("string"),
+  buildChanges: { type: "array", items: buildChangeSchema },
+  buildOther: { type: "boolean" },
   cashQuestion: nullable2("string"),
   cashDate: nullable2("string"),
   aboutSchedule: { type: "boolean" },
@@ -21117,18 +21168,29 @@ function recentDates(today) {
   });
 }
 __name(recentDates, "recentDates");
-function scheduleParts(reading, draft) {
+var objects = /* @__PURE__ */ __name((list) => Array.isArray(list) && list.every((item) => item && typeof item === "object"), "objects");
+function buildPart({ buildStrategy, buildChanges, buildOther, operations }, draft) {
+  if (!objects(buildChanges)) throw new Error("assistant_format");
+  if (buildStrategy != null && (operations.length || buildOther !== false)) return { kind: "question", question: { code: "buildOnly" } };
+  const found = resolveBuild(buildStrategy, buildChanges, draft);
+  return "question" in found ? { kind: "question", ...found } : { kind: "build", ...found };
+}
+__name(buildPart, "buildPart");
+function scheduleParts(reading, draft, supports) {
   const { operations, lookups } = reading;
-  if (!draft) return reading.aboutSchedule || operations.length || lookups.length ? [{ kind: "openStation" }] : [];
+  const building = reading.buildStrategy != null || Array.isArray(reading.buildChanges) && reading.buildChanges.length > 0;
+  if (building && !supports.includes("build")) return [{ kind: "question", question: { code: "unclear" } }];
+  if (!draft) return building || reading.aboutSchedule || operations.length || lookups.length ? [{ kind: "openStation" }] : [];
   const people = new Set(draft.employees.map((e) => e.id));
   const known = /* @__PURE__ */ __name((id2) => id2 == null || people.has(id2), "known");
   if (operations.some((op) => !known(op.employeeId) || !known(op.otherEmployeeId)) || lookups.some((l) => !known(l.employeeId))) {
     return [{ kind: "question", question: { code: "unclear" } }];
   }
   const parts2 = [];
-  if (operations.length) {
+  if (building) parts2.push(buildPart(reading, draft));
+  else if (operations.length) {
     const { operations: steps, question } = resolveIntents(operations, draft);
-    parts2.push(question ? { kind: "question", question } : { kind: "schedule", reply: reading.reply, operations: steps });
+    parts2.push(question ? { kind: "question", question, ...asksForShift(question) ? { intents: operations } : {} } : { kind: "schedule", reply: reading.reply, operations: steps });
   }
   for (const lookup of lookups) {
     const found = resolveLookup({ employeeId: lookup.employeeId ?? null, date: lookup.date ?? null, shift: lookup.shift ?? null }, draft);
@@ -21137,7 +21199,7 @@ function scheduleParts(reading, draft) {
   return parts2;
 }
 __name(scheduleParts, "scheduleParts");
-async function answerChat(ai, { text: text4, to, history, draft }, loadCash) {
+async function answerChat(ai, { text: text4, to, history, draft, supports = [] }, loadCash) {
   const cashDates = recentDates(to);
   const reading = await ask(
     ai,
@@ -21145,9 +21207,8 @@ async function answerChat(ai, { text: text4, to, history, draft }, loadCash) {
     JSON.stringify({ message: text4, recent: history, today: cashDates[0], ...scheduleContext(draft), cashDates }),
     chatSchema
   );
-  const objects = /* @__PURE__ */ __name((list) => Array.isArray(list) && list.every((item) => item && typeof item === "object"), "objects");
   if (typeof reading?.reply !== "string" || !objects(reading.operations) || !objects(reading.lookups)) throw new Error("assistant_format");
-  const parts2 = scheduleParts(reading, draft);
+  const parts2 = scheduleParts(reading, draft, supports);
   if (typeof reading.cashQuestion === "string" && reading.cashQuestion.trim()) {
     try {
       const asked = reading.cashQuestion.trim().slice(0, 1e3);
@@ -21170,7 +21231,9 @@ var chatRequestSchema = external_exports.object({
   text: external_exports.string().trim().min(1).max(500),
   to: external_exports.string().refine((value) => businessDate(value) !== null),
   history: external_exports.array(external_exports.object({ from: external_exports.enum(["manager", "assistant"]), text: external_exports.string().min(1).max(CHAT_HISTORY_CHARS) })).max(CHAT_HISTORY_LIMIT),
-  draft: scheduleDraftSchema.nullable()
+  draft: scheduleDraftSchema.nullable(),
+  // Newer parts this site can show. Any name is allowed, because a newer site can reach an older Worker.
+  supports: external_exports.array(external_exports.string().max(40)).max(10).optional()
 });
 
 // ../src/lib/scheduler/data.ts
@@ -22052,12 +22115,7 @@ var scheduleShellEnglish = {
 
 // ../src/lib/internal-tools/i18n/forms-entry.ts
 var formsEnglish = {
-  "formsEntry.originalDeclaration": "Original form wording (English)",
-  "formsEntry.jump": "Jump to section",
-  "formsEntry.required": "Required",
-  "formsEntry.optional": "Optional",
   "formsEntry.notProvided": "Not provided",
-  "formsEntry.editSection": "Edit {section}",
   "formsEntry.choose": "Select\u2026",
   "formsEntry.recordedSignature": "Signature/name fields contain recorded text. Print for any required handwritten signatures.",
   "formsEntry.requiredError": "Enter this required field.",
@@ -22217,22 +22275,9 @@ var formsEnglish = {
 
 // ../src/lib/internal-tools/i18n/forms-drafts.ts
 var formsDraftEnglish = {
-  "formsDrafts.title": "Drafts on this device",
   "formsDrafts.deviceOnly": "These drafts are stored on this device. Resume as a copy keeps the original draft.",
-  "formsDrafts.search": "Search person, preparer or store",
-  "formsDrafts.type": "Draft form type",
-  "formsDrafts.allTypes": "All form types",
-  "formsDrafts.store": "Draft store",
   "formsDrafts.allStores": "All stores",
-  "formsDrafts.from": "Drafts from date",
-  "formsDrafts.to": "Drafts to date",
-  "formsDrafts.refresh": "Refresh drafts",
-  "formsDrafts.clear": "Clear draft filters",
-  "formsDrafts.empty": "No unfinished form drafts on this device.",
-  "formsDrafts.noMatches": "No unfinished drafts match these filters.",
   "formsDrafts.unavailable": "Device draft storage could not be read completely. Any displayed drafts came from the readable part; retry or keep your current work open.",
-  "formsDrafts.count": "Showing {shown} of {total} unfinished drafts",
-  "formsDrafts.person": "Person: {person}",
   "formsDrafts.noPerson": "No person entered",
   "formsDrafts.preparer": "Preparer: {preparer}",
   "formsDrafts.updated": "Saved on this device {time}",
@@ -22246,25 +22291,302 @@ var formsDraftEnglish = {
   "formsDrafts.upgraded": "This older draft can be resumed as a copy. Its original bytes stay unchanged."
 };
 
+// ../src/lib/internal-tools/i18n/cash-sheets.ts
+var sheetsEnglish = {
+  "sheets.nav": "Cash views",
+  "sheets.list": "Cash sheets",
+  "sheets.saved": "Drafts & saved",
+  "sheets.new": "New sheet",
+  "sheets.help": "Pick a sheet, enter the date and your name, then fill it in. Cash count and scheduled vs actual need the manager code.",
+  "sheets.kind": "Sheet",
+  "sheets.all": "All sheets",
+  "sheets.type.cash-out": "Cash count",
+  "sheets.type.sales": "Daily sales report",
+  "sheets.type.hours": "Employee hours",
+  "sheets.type.comparison": "Scheduled vs actual",
+  "sheets.about.cash-out": "Count the AM and PM drawers.",
+  "sheets.about.sales": "Add the three Toast reports to fill in the sales page.",
+  "sheets.about.hours": "Add the Toast hours file to total each person\u2019s hours.",
+  "sheets.about.comparison": "Compare posted schedules with saved employee hours.",
+  "sheets.stillOpen": "Still open",
+  "sheets.stillOpenCount": "Still open ({count})",
+  "sheets.cash.notMoved": "Not changed yet. This count is still for {from}.",
+  "sheets.cash.moveHelp": "Choose what to do for {to}. Anything already saved for {from} stays as it is. If {to} is already saved, you\u2019ll be asked before replacing it.",
+  "sheets.cash.change": "Change to {to}",
+  "sheets.cash.move": "Move this count to {to}",
+  "sheets.cash.blank": "Start a blank count for {to}",
+  "sheets.cash.find": "See what\u2019s already there",
+  "sheets.cash.stay": "Keep {from}",
+  "sheets.cash.moved": "Moved from {from}. The numbers were kept.",
+  "sheets.cash.startedBlank": "This is a new blank count. The one for {from} is in Drafts & saved.",
+  "sheets.cash.checkToast": "The Toast amounts still come from {from}. Check them, or use Fill from Toast.",
+  "sheets.sales.cashCleared": "The cash amounts came from the other day\u2019s or location\u2019s count, so they were cleared.",
+  "sheets.start": "Start sheet",
+  "sheets.period": "End date must be on or after the start date.",
+  "sheets.working": "Working sheet \xB7 {context}",
+  "sheets.close": "Close sheet",
+  "sheets.already.cash-out": "You already have a cash count at {context}. If you continue, it stays in Drafts & saved.",
+  "sheets.already.sales": "You already have a daily sales report at {context}. If you continue, its files, entries and review will be cleared. Save a copy first if you need it.",
+  "sheets.already.hours": "You already have employee hours at {context}. If you continue, the file, entries and review will be cleared. Save a copy first if you need it.",
+  "sheets.comparison.back": "Back to the comparison",
+  "sheets.closeWarning": "Close this sheet? Its files, entries and review will be cleared. Save a copy on this device first if you need it.",
+  "sheets.step.fill": "Fill in sheet",
+  "sheets.step.review": "Review sheet",
+  "sheets.step.ready": "Sheet ready",
+  "sheets.review": "Review sheet",
+  "sheets.edit": "Edit sheet",
+  "sheets.accept": "Finish sheet",
+  "sheets.seeSaved": "See in Drafts & saved",
+  "sheets.more": "More options",
+  "sheets.checks": "Checks to review",
+  "sheets.saveReport": "Save this report",
+  "sheets.saveReportAction": "Save report",
+  "sheets.readyHelp": "Download the workbook, then save the report.",
+  "sheets.reportSaved": "Saved. It\u2019s now in Drafts & saved. After this page is reloaded, use Find a saved report there.",
+  "sheets.search": "Search name, store or date",
+  "sheets.colName": "Name",
+  "sheets.colDetails": "Details",
+  "sheets.none": "No drafts or saved sheets yet.",
+  "sheets.noMatches": "No sheets match these filters.",
+  "sheets.loadFailed": "Could not load saved cash days. Drafts on this device are still listed.",
+  "sheets.window": "Saved cash days cover the last 30 days. Sales and hours reports appear here after you save or find them, until this page is reloaded.",
+  "sheets.findReports": "Find a saved report",
+  "sheets.findHelp": "Enter the store and the exact dates the report was saved with. Anything found is added to the list below.",
+  "sheets.find": "Find report",
+  "sheets.found": "Found: {count}. Shown in the list below.",
+  "sheets.foundNone": "No saved report has that store and those exact dates.",
+  "sheets.reportFiles": "Details & files",
+  "sheets.reportFilesNamed": "Details & files for {type}, {store}, {date}",
+  "sheets.findDays": "Find older cash days",
+  "sheets.deposit": "Turn-in {amount}",
+  "sheets.openNamed": "Open {type}, {store}, {date}",
+  "sheets.sameTotals": "Device copies with the same totals as the saved day ({count})",
+  "sheets.unreadable": "Drafts that can\u2019t be opened ({count})",
+  "sheets.unreadableHelp": "The original data is unchanged. Download it to recover the sheet.",
+  "sheets.legacy": "An older cash draft has no store or date.",
+  "sheets.legacyOpen": "Choose its store and date",
+  "sheets.damaged": "This copy\u2019s saved workbook is damaged, so it wasn\u2019t opened. Download the original data instead.",
+  "sheets.day": "Saved cash day",
+  "sheets.paper.store": "Location :",
+  "sheets.paper.date": "Date :",
+  "sheets.paper.period": "Dates :",
+  "sheets.paper.name": "Prepared by :",
+  "sheets.cash.title": "DAILY CASH COUNT",
+  "sheets.cash.cashier": "Cashier :",
+  "sheets.cash.item": "Bill / coin",
+  "sheets.cash.countUp": "Add one {amount}",
+  "sheets.cash.countDown": "Remove one {amount}",
+  "sheets.cash.amountUp": "Add {amount}",
+  "sheets.cash.amountDown": "Subtract {amount}",
+  "sheets.cash.difference": "DAILY CASH DIFFERENCE",
+  "sheets.cash.over": "{shift} Over/<Short>",
+  "sheets.cash.totalOver": "Total Over/<Short>",
+  "sheets.cash.actual": "Actual Cash Deposit",
+  "sheets.cash.expected": "Toast Expected Cash Collected (Z report)",
+  "sheets.cash.gap": "Difference",
+  "sheets.sales.title": "DAILY SALES REPORT",
+  "sheets.sales.files": "TOAST REPORTS",
+  "sheets.sales.paper": "BANK DEPOSIT PAPER",
+  "sheets.sales.amDeposit": "AM DEPOSIT",
+  "sheets.sales.pmDeposit": "PM DEPOSIT",
+  "sheets.sales.amOver": "AM over (short)",
+  "sheets.sales.pmOver": "PM over (short)",
+  "sheets.sales.item": "ITEM",
+  "sheets.sales.amount": "AMOUNT",
+  "sheets.sales.totalDeposit": "TOTAL DEPOSIT",
+  "sheets.sales.debit": "TOTAL DEBIT =",
+  "sheets.sales.dept": "DEPT SALES",
+  "sheets.sales.lunch": "Lunch",
+  "sheets.sales.dinner": "Dinner",
+  "sheets.sales.total": "TOTAL SALES",
+  "sheets.sales.food": "FOOD",
+  "sheets.sales.drink": "BEVERAGE",
+  "sheets.sales.uberFee": "UBER EATS FEE",
+  "sheets.sales.tax": "SALES TAX",
+  "sheets.sales.over": "OVER (SHORT)",
+  "sheets.sales.reading": "Aloha Cash Reading",
+  "sheets.sales.depositLine": "Total Deposit",
+  "sheets.sales.delta": "Delta",
+  "sheets.sales.gross": "TOTAL GROSS SALES",
+  "sheets.sales.voids": "LESS VOID -",
+  "sheets.sales.discounts": "COMP/DISC-",
+  "sheets.sales.grossSales": "GROSS SALES",
+  "sheets.sales.uberGrubhub": "UBER EATS / GRUBHUB FEE",
+  "sheets.sales.accounted": "TOT ACC FOR",
+  "sheets.sales.turnIn": "TOTAL TURN IN",
+  "sheets.sales.balance": "Credit minus debit",
+  "sheets.sales.accountedGap": "Accounted minus credit",
+  "sheets.hours.title": "EMPLOYEE HOURS",
+  "sheets.hours.file": "TOAST HOURS FILE",
+  "sheets.hours.employee": "Employee",
+  "sheets.hours.shifts": "Shifts",
+  "sheets.hours.regular": "Regular",
+  "sheets.hours.overtime": "Overtime",
+  "sheets.hours.match": "Match people to shared employee IDs",
+  "sheets.hours.total": "Total",
+  "sheets.comparison.title": "SCHEDULED VS ACTUAL HOURS",
+  "sheets.comparison.sources": "HOURS AND SCHEDULES FOUND",
+  "sheets.comparison.found": "{store}: {imports} saved hours reports, {schedules} posted schedules",
+  "sheets.comparison.ready": "Ready to compare.",
+  "sheets.comparison.load": "Find hours and schedules",
+  "sheets.comparison.worked": "Worked",
+  "sheets.comparison.scheduled": "Scheduled (est.)",
+  "sheets.comparison.gap": "Worked minus scheduled",
+  "sheets.comparison.unmatched": "Not matched to a person",
+  "sheets.comparison.byStore": "TOTALS BY STORE",
+  "sheets.comparison.notes": "Notes and sources (notes to check: {count})",
+  "sheets.comparison.run": "Compare hours",
+  "sheets.comparison.details": "How this comparison works"
+};
+
+// ../src/lib/internal-tools/i18n/forms-paper.ts
+var formsPaperEnglish = {
+  "formsPaper.byHand": "Fill in on paper",
+  "formsPaper.extra": "Extra details (not on the original form)",
+  "formsPaper.checked": "Checked",
+  "formsPaper.unchecked": "Not checked",
+  "formsPaper.date": "Date",
+  "formsPaper.where": "Where:",
+  "formsPaper.name": "Name:",
+  "formsPaper.phone": "Contact Phone #",
+  "formsPaper.address": "Address:",
+  "formsPaper.company": "Company:",
+  "formsPaper.store": "Store:",
+  "formsPaper.writeup.title": "RECORD OF EMPLOYEE CORRECTIVE ACTION",
+  "formsPaper.writeup.date": "DATE",
+  "formsPaper.writeup.employee": "EMPLOYEE",
+  "formsPaper.writeup.manager": "MANAGER / SUPERVISOR",
+  "formsPaper.writeup.declaration": "This is a record of correction action taken to address infractions of company policy, attendance, job performance infractions, conduct or behavior infractions or other violations of the operational policies, procedures or code of conduct per operation guidance.",
+  "formsPaper.writeup.violations": "This corrective action is being taken for violation(s) of following conducts",
+  "formsPaper.writeup.attendance": "ATTENDANCE",
+  "formsPaper.writeup.job-performance": "JOB PERFORMANCE",
+  "formsPaper.writeup.conduct": "CONDUCT / BEHAVIOR",
+  "formsPaper.writeup.company-policy": "COMPANY POLICY",
+  "formsPaper.writeup.others": "OTHERS",
+  "formsPaper.writeup.specify": "SPECIFY :",
+  "formsPaper.writeup.actions": "Type of Warning / Actions by Company :",
+  "formsPaper.writeup.verbal": "VERBAL",
+  "formsPaper.writeup.written": "WRITTEN",
+  "formsPaper.writeup.suspension": "SUSPENSIONS",
+  "formsPaper.writeup.termination": "TERMINATION",
+  "formsPaper.writeup.incident": "Incident Descriptions :",
+  "formsPaper.writeup.incidentCont": "Incident Descriptions (Cont'd) :",
+  "formsPaper.writeup.expected": "Expected Correction Action(s) from Manager / Supervisor :",
+  "formsPaper.writeup.comments": "Employee Comments :",
+  "formsPaper.writeup.employeeSignature": "Employee Signature :",
+  "formsPaper.writeup.managerSignature": "Manager Signature :",
+  "formsPaper.injury.title": "First Report of Injury",
+  "formsPaper.injury.person": "Injured person:",
+  "formsPaper.injury.employee": "Employee",
+  "formsPaper.injury.customer": "Customer",
+  "formsPaper.injury.others": "Others",
+  "formsPaper.injury.date": "Date of Incidence:",
+  "formsPaper.injury.time": "Time of Incidence:",
+  "formsPaper.injury.manager": "Manager on Duty:",
+  "formsPaper.injury.firstResponse": "First reaction to incidence:",
+  "formsPaper.injury.call911": "Call 911",
+  "formsPaper.injury.reference": "Reference #",
+  "formsPaper.injury.paramedic": "Name of Paramedic:",
+  "formsPaper.injury.police": "Call Police",
+  "formsPaper.injury.case": "Case #",
+  "formsPaper.injury.officer": "Name of Officer:",
+  "formsPaper.injury.location": "Location of Incidence:",
+  "formsPaper.injury.inside": "Inside the Store",
+  "formsPaper.injury.outside": "Outside the Store",
+  "formsPaper.injury.other": "Other",
+  "formsPaper.injury.witness": "Witness (if any)",
+  "formsPaper.injury.evidence": "Evidence (if any, put into a ziplok bag and attach to this report):",
+  "formsPaper.injury.description": "Describe the Incidence (use the back as necessary):",
+  "formsPaper.injury.reportedBy": "Report Filled by:",
+  "formsPaper.payroll.title": "Payroll Discrepancy / Change Information Request",
+  "formsPaper.payroll.number": "Employee #:",
+  "formsPaper.payroll.employee": "Employee Name:",
+  "formsPaper.payroll.period": "Pay Period Ending Date:",
+  "formsPaper.payroll.discrepancy": "DISCREPANCY",
+  "formsPaper.payroll.hours": "Hour Short:",
+  "formsPaper.payroll.pay": "Pay Short:",
+  "formsPaper.payroll.other": "Other",
+  "formsPaper.payroll.explanation": "Explanation:",
+  "formsPaper.payroll.change": "CHANGE INFORMATION ON PAYROLL",
+  "formsPaper.payroll.nameChange": "Name Change:",
+  "formsPaper.payroll.idNote": "Full Name change has to submit copy of ID",
+  "formsPaper.payroll.addressChange": "Address Change:",
+  "formsPaper.payroll.tax": "Tax Withhold Change:",
+  "formsPaper.payroll.w4": "(W4 has to be filed in employee folder)",
+  "formsPaper.payroll.otherChange": "Other Change:",
+  "formsPaper.payroll.sign": "Employee sign:",
+  "formsPaper.payroll.signedDate": "Date:",
+  "formsPaper.payroll.manager": "Manager Approved",
+  "formsPaper.payroll.office": "Office Approved",
+  "formsPaper.complaint.title": "CUSTOMER COMPLAINT FORM",
+  "formsPaper.complaint.location": "Location :",
+  "formsPaper.complaint.date": "Date Of Complaint:",
+  "formsPaper.complaint.shift": "Shift Of Complaint :",
+  "formsPaper.complaint.customer": "Customer Name :",
+  "formsPaper.complaint.optional": "(Optional)",
+  "formsPaper.complaint.type": "Complaint Type :",
+  "formsPaper.complaint.service": "Customer Service",
+  "formsPaper.complaint.quality": "Food Quality",
+  "formsPaper.complaint.quantity": "Food Qty",
+  "formsPaper.complaint.other": "Others",
+  "formsPaper.complaint.comments": "Additional Comments :",
+  "formsPaper.complaint.manager": "Shift Manager Name :",
+  "formsPaper.complaint.managerDate": "Date :",
+  "formsPaper.complaint.option.Incorrect credit card charges": "Incorrect Charges on Credit Card",
+  "formsPaper.complaint.option.Rude food server": "Rude Food Server",
+  "formsPaper.complaint.option.Rude cashier": "Rude Cashier",
+  "formsPaper.complaint.option.Rude shift leader / manager": "Rude Shift Leader / Manager",
+  "formsPaper.complaint.option.Too salty": "Too Salty",
+  "formsPaper.complaint.option.Strange taste": "Strange Taste",
+  "formsPaper.complaint.option.Too much sauce": "Too Much Sauce",
+  "formsPaper.complaint.option.Sauce not enough": "Sauce Not Enough",
+  "formsPaper.complaint.option.Meat too tough": "Meat Too Tough",
+  "formsPaper.complaint.option.Meat not done": "Meat Not Done",
+  "formsPaper.complaint.option.Rice too hard": "Rice Too Hard",
+  "formsPaper.complaint.option.Rice burnt": "Rice Burnt",
+  "formsPaper.complaint.option.Rice raw": "Rice Raw",
+  "formsPaper.complaint.option.Rice cold": "Rice Cold",
+  "formsPaper.complaint.option.Meat cold": "Meat Cold",
+  "formsPaper.complaint.option.Meat not enough": "Meat Not Enough",
+  "formsPaper.complaint.option.Vegetables not enough": "Veggie Not Enough",
+  "formsPaper.complaint.option.Rice not enough": "Rice Not Enough",
+  "formsPaper.complaint.option.Table / chair dirty": "Table / Chair Dirty",
+  "formsPaper.complaint.option.Floor dirty": "Floor Dirty",
+  "formsPaper.complaint.option.Restroom smells / messy": "Restroom Smell & Messy",
+  "formsPaper.complaint.option.Dining room too hot": "Dining Room Too Hot",
+  "formsPaper.complaint.option.Dining room dirty": "Dining Room Dirty",
+  "formsPaper.complaint.option.Other": "Others",
+  "formsPaper.raise.title": "APPLICATION FOR INCREASE IN SALARY / WAGES",
+  "formsPaper.raise.company": "COMPANY :",
+  "formsPaper.raise.employee": "EMPLOYEE NAME :",
+  "formsPaper.raise.ssn": "EMPLOYEE SSN :",
+  "formsPaper.raise.department": "DEPARTMENT :",
+  "formsPaper.raise.position": "POSITION :",
+  "formsPaper.raise.number": "EMPLOYEE # :",
+  "formsPaper.raise.present": "PRESENT RATE :",
+  "formsPaper.raise.raiseDate": "DATE OF RAISE :",
+  "formsPaper.raise.proposed": "INCREASE TO :",
+  "formsPaper.raise.effective": "EFFECTIVE DATE :",
+  "formsPaper.raise.declaration": "I have reviewed the performance record of the above employee and feel that he / she should be considered for the increase as indicated",
+  "formsPaper.raise.manager": "STORE MANAGER",
+  "formsPaper.raise.date": "DATE",
+  "formsPaper.raise.office": "FOR OFFICE USE ONLY",
+  "formsPaper.raise.approved": "APPROVED BY :",
+  "formsPaper.raise.denied": "APPLICATION DENIED BY THE FOLLOWING :"
+};
+
 // ../src/lib/internal-tools/i18n/forms-workspace.ts
 var formsWorkspaceEnglish = {
   "formsWorkspace.new": "New form",
-  "formsWorkspace.refresh": "Refresh saved forms",
+  "formsWorkspace.refresh": "Refresh list",
   "formsWorkspace.alreadySaved": "This draft was already saved. Editing as a new form creates a separate record; the saved original stays unchanged.",
   "formsWorkspace.navigation": "Forms views",
-  "formsWorkspace.saved": "Saved forms",
-  "formsWorkspace.drafts": "Drafts",
+  "formsWorkspace.saved": "Drafts & saved",
+  "formsWorkspace.files": "Files",
   "formsWorkspace.blank": "Blank forms",
-  "formsWorkspace.active": "{type} \xB7 {store} \xB7 {date} is open on this device.",
-  "formsWorkspace.returnDraft": "Return to draft",
+  "formsWorkspace.already": "You already have a form open: {type} at {context}. If you continue, it stays in Drafts & saved.",
   "formsWorkspace.record": "Saved form",
-  "formsWorkspace.choose": "What do you need to record?",
-  "formsWorkspace.purpose.write-up": "Document employee conduct, performance or corrective action.",
-  "formsWorkspace.purpose.injury-report": "Record an injury and the response.",
-  "formsWorkspace.purpose.customer-complaint": "Record a customer concern and action taken.",
-  "formsWorkspace.purpose.payroll-change-request": "Record a payroll discrepancy or requested change.",
-  "formsWorkspace.purpose.pay-rate-increase": "Record a proposed pay increase for review.",
-  "formsWorkspace.back": "Back to saved forms",
+  "formsWorkspace.back": "Back to drafts & saved",
   "formsWorkspace.deleteForm": "Delete form",
   "formsWorkspace.edit": "Enter answers",
   "formsWorkspace.review": "Review answers",
@@ -22272,7 +22594,7 @@ var formsWorkspaceEnglish = {
   "formsWorkspace.save": "Save form",
   "formsWorkspace.editAnswers": "Edit answers",
   "formsWorkspace.editNew": "Edit as a new form",
-  "formsWorkspace.requiredHelp": "Required fields are marked. Optional answers can be left blank.",
+  "formsWorkspace.requiredHelp": "Fill in the fields marked *. Leave anything else blank if it doesn't apply.",
   "formsWorkspace.immutable": "Once saved, the form contents cannot be edited. Managers can change its label or separately delete the saved form. Print for any required handwritten signatures; typed names do not confirm a signature or approval.",
   "formsWorkspace.saveConfirmed": "Saved. The existing form fields were accepted.",
   "formsWorkspace.savedReadFailed": "Saved, but the saved copy could not be loaded. Retry loading the saved form; do not submit it again.",
@@ -22290,7 +22612,7 @@ var formsWorkspaceEnglish = {
   "formsWorkspace.labelTime": "Label updated {time}",
   "formsWorkspace.deleted": "Form deleted.",
   "formsWorkspace.storeUnavailable": "Store metadata is unavailable for this saved write-up. No store is inferred from device drafts.",
-  "formsWorkspace.blankHelp": "PDFs open in the browser. Excel and Word files download. These are the original blank paper forms.",
+  "formsWorkspace.blankHelp": "PDFs open in the browser. Excel and Word files download. These are the original blank paper forms. New form fills one out on screen; you\u2019ll need the manager code.",
   "formsWorkspace.blank.0": "Hiring application",
   "formsWorkspace.blank.1": "New hire packet",
   "formsWorkspace.blank.2": "Payroll change request",
@@ -22324,6 +22646,10 @@ var planningEnglish = {
   "planning.remove": "Remove from this shift",
   "planning.removeHelp": "They won\u2019t be picked for this position on this shift. Auto-adjust fills the spot.",
   "planning.removed": "Removed. They won\u2019t be picked for this position on this shift.",
+  "planning.limits": "Hour limits for this week only",
+  "planning.limitItem": "{name}: at most {hours} hours",
+  "planning.limitRemove": "Remove",
+  "planning.limitRemoveFor": "Remove the hour limit for {name}",
   "planning.excluded": "Not picked for this shift",
   "planning.allow": "Allow again",
   "planning.previousPosition": "Previous position",
@@ -22343,6 +22669,7 @@ var planningEnglish = {
   "planning.ai.ask.whichShift": "{name} has more than one shift on {when}. AM or PM?",
   "planning.ai.ask.whichPosition": "More than one position is open on {when}. Say which one {name} should work.",
   "planning.ai.ask.noOpen": "There is no open spot for {name} on {when}. Say who they should replace.",
+  "planning.ai.ask.buildOnly": "For a preview, I can only give people time off or lower their weekly hours. Build it first, then ask for other changes.",
   "planning.ai.stale": "The draft changed after this suggestion. Ask again to use the current board.",
   "planning.ai.step": "Step {step} can't be applied: {reason}",
   "planning.ai.done": "AI suggestion applied to the draft. Review the changes; Undo restores the board.",
@@ -22358,7 +22685,7 @@ var planningEnglish = {
   "planning.resetConfirm": "Restore the starting setup and clear all draft weeks? You can undo.",
   "planning.made": "Schedule created. Review the board, then publish when ready.",
   "planning.unchanged": "The schedule is unchanged.",
-  "planning.generationFailed": "The schedule could not be made with these rules. Review staff availability and Messages in More actions.",
+  "planning.generationFailed": "No schedule was made, so the draft has not changed. Check availability, Keeps, people not picked for a shift and hour limits. See Messages in More actions.",
   "planning.requestDraftKept": "Your unfinished request is still open. Finish or cancel it before starting another.",
   "planning.problem.unknown_slot": "This spot no longer exists. Review the shift rules.",
   "planning.problem.unknown_employee": "This employee is no longer on the staff list.",
@@ -22575,7 +22902,6 @@ var hoursEnglish = {
 
 // ../src/lib/internal-tools/i18n/files.ts
 var filesEnglish = {
-  "shell.files": "Files",
   "files.title": "Files",
   "files.filters": "Filter files",
   "files.search": "Search by name",
@@ -22667,6 +22993,8 @@ var en = {
   ...filesEnglish,
   ...formsEnglish,
   ...formsDraftEnglish,
+  ...sheetsEnglish,
+  ...formsPaperEnglish,
   ...formsWorkspaceEnglish,
   "inventoryViews.unknownIds": "Unknown / removed IDs",
   "inventoryViews.workingCatalog": "Labels: working count\u2019s captured catalog, revision {revision}. Earlier server catalog versions are unavailable; columns join by item ID.",
@@ -22777,7 +23105,6 @@ var en = {
   "inventoryCount.archives": "Prior device catalog snapshots",
   "inventoryCount.retainedId": "Retained from the captured catalog \xB7 ID: {id}",
   "inventoryCount.saveBottom": "Save count",
-  "historyHub.open": "Open shared import history",
   "historyHub.bounds": "Look up one exact sales date or one exact inclusive hours period. This service does not search across periods. Shared history contains reviewed values and output metadata; original uploads are unavailable.",
   "historyHub.kind": "Import kind",
   "historyHub.savedAt": "Saved {time}",
@@ -22793,11 +23120,8 @@ var en = {
   "historyHub.notReplaced": "The import was not replaced. If you did not cancel, prepare existing work with a preparer and save pending mappings before retrying. Existing work and records are retained.",
   "historyHub.sourceControls": "Source selection and mappings",
   "historyHub.coverage": "Source coverage",
-  "historyHub.exceptions": "Exceptions and coverage limits",
-  "historyHub.reportContext": "Displayed report: {start} \u2013 {end} \xB7 {stores}",
   "historyHub.coverageStore": "{store}: {imports} included imports \xB7 {rows} included / {excluded} excluded rows \xB7 {publications} published snapshots",
   "historyHub.quarantine": "{duplicates} duplicate and {overlaps} overlapping imports quarantined",
-  "historyHub.employeeDetails": "Employee totals by store and source evidence",
   "historyHub.notices": "{count} source notices",
   "hoursStages.files": "Files",
   "hoursStages.review": "Review",
@@ -22828,18 +23152,13 @@ var en = {
   "hoursStages.directoryLoading": "Loading employee directory\u2026",
   "hoursStages.directorySaving": "Saving reviewed mappings\u2026",
   "salesStages.aggregateNote": "Reconciliation totals are comparisons. Only the individual figures listed in Source files and workbook figures are copied to workbook cells.",
-  "salesStages.copies": "Saved copies and history",
   "salesStages.download": "Download workbook",
   "salesStages.downloadStarted": "Workbook download started.",
   "salesStages.files": "Files",
   "salesStages.review": "Review",
   "salesStages.report": "Report",
-  "salesStages.label": "Sales import stages",
-  "salesStages.accept": "Accept review and generate report",
-  "salesStages.backFiles": "Back to Files",
   "salesStages.backReview": "Back to Review",
   "salesStages.details": "Details",
-  "salesStages.generated": "Report generated. Choose Download to start a download. Device copies and shared saving have separate results.",
   "salesStages.restored": "Reviewed values restored. Original uploads are unavailable. Review these values again before generating a report.",
   "salesStages.issueLink": "Review related figures",
   "salesStages.contextLink": "Edit store or date in Files",
@@ -22865,7 +23184,23 @@ var en = {
   "chat.thinking": "Thinking\u2026",
   "chat.resize": "Resize chat. Drag, or use the arrow keys. Double-click to reset.",
   "chat.empty": "Ask about the schedule, cash or both.",
-  "chat.help": "Nothing changes until you choose Apply to draft. Check important cash figures in the saved record.",
+  "chat.help": "Nothing changes until you choose Apply to draft. The Build a preview buttons don't use AI. Check important cash figures in the saved record.",
+  "chat.build": "Build a preview",
+  "chat.build.off": "{name} is off: {when}",
+  "chat.build.maxHours": "{name}: at most {hours} hours",
+  "chat.build.changed": "Changed spots: {count}",
+  "chat.build.summary": "Doubles: {doubles}. Hours per person: {fewest}\u2013{most}.",
+  "chat.build.matched": "Same as last week: {count}",
+  "chat.build.unconfirmed": "Time-off requests couldn't be checked. A recent approval may be missing.",
+  "chat.build.failed": "No preview was made. The draft hasn't changed.",
+  "chat.build.reason.notEnough": "Not enough available, qualified people: {where}. Check availability, roles and people not picked for this shift.",
+  "chat.build.reason.kept": "A kept spot doesn't fit the rules: {where}. Remove the Keep or change the request.",
+  "chat.build.reason.notLower": "The limit for {name} must be lower than the saved limit of {hours} hours.",
+  "chat.build.reason.notFound": "No schedule was found. One may still exist. Try fewer limits or Keeps.",
+  "chat.build.reason.noPriorWeek": "There's no schedule from last week that can be used.",
+  "chat.build.reason.priorFailed": "Last week couldn't be loaded. Try again.",
+  "chat.build.reason.notReady": "The schedule isn't ready. Finish loading or fix its warnings, then try again.",
+  "chat.build.reason.unknown": "A person or day isn't in this schedule.",
   "chat.openStation": "Open a station's schedule first, then ask again.",
   "chat.goToStation": "Open {station}",
   "chat.applied": "Applied to the draft. Use Undo to restore the board.",
@@ -22909,7 +23244,7 @@ var en = {
   "cash.lookup.createCopy": "Create device draft",
   "cash.lookup.copyConfirm": "Create an editable copy for {store} \xB7 {date}? Any open cash draft, including one hidden behind lookup, must be saved on this device before its editor is replaced.",
   "cash.lookup.copyFailed": "Copy was canceled or could not be protected on this device. The previous editor is retained. Check storage or pending work before trying again.",
-  "cash.lookup.concurrent": "The legacy service allows concurrent overwrites. Reading before saving is not atomic conflict protection or server-side idempotency.",
+  "cash.lookup.concurrent": "If two people save the same store and date at the same time, one save can replace the other. Check with your team first.",
   "cash.lookup.replaceConfirm": "Replace {store} \xB7 {date}, saved at {time}, with this frozen copy? Review the saved copy and retained draft before confirming. Concurrent overwrites are still possible.",
   "cash.lookup.changedConfirm": "The saved copy of {store} \xB7 {date} differs from your baseline or uncertain attempt (saved at {time}). Both copies are retained for comparison. Review them, then explicitly confirm replacement with the frozen attempt. Concurrent overwrites are still possible.",
   "cash.lookup.retryConfirm": "No saved record was found for {store} \xB7 {date}. Retry the frozen attempt? Any newer input stays in your draft.",
@@ -22926,15 +23261,8 @@ var en = {
   "cash.lookup.storedTotals": "Stored totals \u2014 day: {deposit}; cashier difference: {difference}; Z difference: {z}.",
   "cash.lookup.reviewReplacement": "Review replacement",
   "navigation.back": "Back",
-  "cash.focus.title": "Cash count",
-  "cash.focus.entry": "Count a drawer",
-  "cash.focus.setup": "Store, date and draft",
-  "cash.focus.context": "Draft and context",
-  "cash.focus.tools": "Print and sheet actions",
-  "cash.focus.drawers": "AM and PM drawers",
   "cash.focus.addDrawer": "Add {shift} drawer",
-  "cash.focus.alternatives": "Enter a Count or an Amount ($) for each denomination. They stay synchronized. Blank means not entered; type 0 to record zero.",
-  "cash.focus.help": "Counting help",
+  "cash.focus.alternatives": "Type a count or an amount, or use the arrows. Each arrow adds or removes one bill or coin, and both boxes stay matched. Blank means not counted; type 0 for zero.",
   "cash.focus.keyboardHelp": "Keyboard help",
   "cash.focus.history": "Saved days",
   "home.title": "Home",
@@ -22972,35 +23300,25 @@ var en = {
   "shell.bothStores": "CR2 + CR3",
   "shell.days": "{days} days",
   "shell.context.dashboard": "Choose a task.",
-  "shell.context.cash": "Choose store, date and draft in Cash.",
+  "shell.context.cash": "Pick a cash sheet, or find a draft or saved sheet.",
   "shell.context.inventory": "CR3 inventory \xB7 Unlock to view count context.",
   "shell.context.reports": "Choose the report store and period below.",
-  "shell.context.forms": "Choose a saved form or start a form.",
+  "shell.context.forms": "Choose a blank form, find a draft or saved form, or open Files.",
   "shell.context.qr": "Choose the destination to encode.",
   "shell.context.gallery": "Synthetic preview \xB7 No restaurant connection",
   "shell.help.dashboard": "Start Cash, Inventory, Schedule, Reports or Forms. Cash trends and import tools are in Reports.",
-  "shell.help.cash": "Choose the store and date before starting or resuming a draft. Cash and report tabs keep their entries while you switch.",
+  "shell.help.cash": "Pick a sheet, enter the date, your name and store, then fill it in and review it. Open sheets keep their entries while you look around. Find drafts and saved cash days in Drafts & saved.",
   "shell.help.reports": "Review cash trends here, or open sales, hours and comparison tools. Existing imports retain their entries when you switch tools.",
   "shell.help.inventory": "This count is for CR3. Check the count date before entering values.",
-  "shell.help.forms": "Choose a saved form or start a form with an explicit store and date. Keep required signatures and printed copies with the record.",
+  "shell.help.forms": "Print a blank form or fill one out on screen with an explicit store and date. Drafts and saved forms share one searchable list; Files holds company files. Keep required signatures and printed copies with the record.",
   "shell.help.qr": "Check the full destination before printing a QR code.",
   "shell.help.gallery": "This gallery uses synthetic values. Preview controls do not save restaurant records.",
-  "cash.keypad": "Count keypad",
-  "cash.notEntered": "Not entered",
-  "cash.clearCount": "Clear",
-  "cash.backspace": "Delete digit",
-  "cash.previousCount": "Previous count",
-  "cash.nextCount": "Next count",
-  "cash.closeKeypad": "Close keypad",
   "cash.countContext": "{shift} \xB7 {name}",
   "cash.countFor": "{amount} denomination count",
-  "cash.denomination": "Denomination",
   "cash.count": "# bills / coins",
   "cash.amount": "Amount ($)",
   "cash.amountFor": "{amount} denomination amount ($)",
   "cash.invalidAmount": "Enter a total in multiples of {amount}, up to 100000 bills or coins, or clear the field.",
-  "cash.countHelp": "Enter either the number of bills or coins, or their total dollar amount; the other field updates automatically. For example, 3 $20 bills = $60. Blank fields contribute $0; type 0 to record zero. Entry status stays on this device. Select a count to use the optional keypad.",
-  "cash.countProgress": "{number} of {total} denomination counts entered on this device",
   "cash.legacyCountState": "This earlier sheet has counts whose original entry status is unknown. Editing one count does not confirm the others.",
   "cash.invalidCount": "Enter a whole count from 0 to 100000, or clear the field.",
   "cash.fixCounts": "Correct invalid denomination counts or amounts before saving. Invalid entries contribute $0 to these preview totals; your original input is retained.",
@@ -23108,12 +23426,11 @@ var en = {
   "importHistory.loaded": "Matching import history loaded.",
   "importHistory.empty": "No saved imports for this exact store and period.",
   "importHistory.saved": "Reviewed import saved to server.",
-  "importHistory.duplicate": "This source identity is already recorded. Load its reviewed values for another download, or deliberately reprocess as a new linked version.",
-  "importHistory.reprocess": "Record deliberate reprocessing",
+  "importHistory.duplicate": "This report is already saved. Find it in Drafts & saved, or save this one as a new linked version.",
+  "importHistory.reprocess": "Save as a new version",
   "importHistory.reprocessWarning": "Create a new reviewed import version linked to the earlier record? The earlier version will be preserved.",
   "importHistory.resume": "Resume reviewed values for download",
   "importHistory.resumeWarning": "Replace the current editor with these reviewed server values? Original source files are not available; the workbook will be regenerated after review. Device copies remain intact.",
-  "importHistory.resumed": "Reviewed server values resumed. Review again before regenerating the workbook; original uploads were not restored.",
   "importHistory.supersedes": "Earlier import version",
   "importHistory.output": "Reported generated workbook",
   "importHistory.more": "Load more matching imports",
@@ -23177,7 +23494,6 @@ var en = {
   "shell.language": "Language / Idioma",
   "nav.tools": "Internal tools",
   "nav.home": "Dashboard",
-  "nav.bookkeeping": "Bookkeeping",
   "nav.inventory": "Inventory",
   "nav.scheduler": "Scheduler",
   "nav.forms": "Forms & write-ups",
@@ -23185,7 +23501,6 @@ var en = {
   "nav.inventoryDescription": "CR3 supply counts and order list",
   "nav.schedulerDescription": "Build and publish weekly schedules",
   "nav.formsDescription": "Create, save and print forms",
-  "bookkeeping.tools": "Bookkeeping tools",
   "bookkeeping.sales": "Daily sales report",
   "bookkeeping.hours": "Employee hours",
   "bookkeeping.pickStore": "Pick a China Rose location first.",
@@ -23224,7 +23539,6 @@ var en = {
   "cash.load": "Load saved",
   "cash.save": "Save day",
   "cash.shift": "{shift} shift",
-  "cash.addCashier": "+ Add cashier",
   "cash.cashierName": "Cashier name",
   "cash.cashierPlaceholder": "Cashier {number}",
   "cash.removeCashier": "Remove cashier",
@@ -23241,12 +23555,6 @@ var en = {
   "cash.turnIn": "Turn-in (\u2212 {amount})",
   "cash.overShort": "Over / short",
   "cash.shiftDeposit": "{shift} deposit",
-  "cash.shiftOverShort": "{shift} over / short",
-  "cash.dayTotal": "Day total",
-  "cash.actualDeposit": "Actual deposit (AM + PM + extra)",
-  "cash.cashierDifference": "Cashier over / short (AM + PM)",
-  "cash.zExpected": "Z report expected cash",
-  "cash.zDifference": "Over / short vs Z report",
   "cash.history": "Last 30 days \xB7 {store}",
   "cash.empty": "No saved days yet.",
   "cash.dayDeposit": "Day deposit",
@@ -23494,10 +23802,7 @@ var en = {
   "importRetention.valuesStored": "Values only; generating the sales workbook may still need a connection to its template.",
   "importRetention.resumed": "Saved import values/output restored into this editor. Original upload files are not stored; reselect them only to reprocess. A later save creates an independent copy.",
   "importRetention.replaceWarning": "Replace this source file? This invalidates the current validation/review and generated workbook. Other inputs and saved device copies are kept.",
-  "importRetention.startWarning": "Start the next report? This clears this editor\u2019s inputs, files, review and generated workbook. Download or save a device copy first if needed. Existing device copies are kept.",
   "importRetention.resumeWarning": "Resume this saved copy in place of the current working import? Unsaved edits and uploaded files in this editor will be replaced. Existing device copies are kept.",
-  "importRetention.startNext": "Start next report",
-  "importRetention.preparer": "Prepared by (for a device copy)",
   "forms.type.injury-report": "Injury report",
   "forms.type.customer-complaint": "Customer complaint",
   "forms.type.payroll-change-request": "Payroll change request",
@@ -23506,12 +23811,7 @@ var en = {
   "forms.deleteNamed": "Delete {type} for {employee}, {date}",
   "forms.deleteTitle": "Delete saved form?",
   "forms.deleteDescription": "This permanently deletes the saved form and removes it from all saved-form lists. This cannot be undone. Device drafts and downloaded or printed copies are separate.",
-  "formDrafts.injury-reportTitle": "New injury report: choose the store, date and your name",
-  "formDrafts.customer-complaintTitle": "New customer complaint: choose the store, date and your name",
-  "formDrafts.payroll-change-requestTitle": "New payroll change request: choose the store, date and your name",
-  "formDrafts.pay-rate-increaseTitle": "New pay rate increase application: choose the store, date and your name",
-  "forms.savedTitle": "Saved forms",
-  "forms.search": "Search name, label or store",
+  "forms.search": "Search person, label, preparer, store or date",
   "forms.type": "Form type",
   "forms.allTypes": "All forms",
   "forms.type.write-up": "Write-up",
@@ -23522,15 +23822,20 @@ var en = {
   "forms.colDate": "Date",
   "forms.colType": "Form",
   "forms.colEmployee": "Person",
-  "forms.colLabel": "Label",
   "forms.open": "Open",
   "forms.openNamed": "Open {type} for {employee}, {date}",
-  "forms.none": "No forms saved yet.",
-  "forms.noMatches": "No saved forms match these filters.",
+  "forms.none": "No saved forms or drafts yet.",
+  "forms.noMatches": "No forms match these filters.",
   "forms.loadFailed": "Could not load saved forms. Your filters are kept.",
+  "forms.status": "Show",
+  "forms.status.all": "All",
+  "forms.status.saved": "Saved",
+  "forms.status.draft": "Draft",
+  "forms.storeNote": "Saved write-ups don\u2019t record a store, so choosing a store hides them.",
+  "forms.colStatus": "Status",
+  "forms.colDetails": "Label or preparer",
+  "forms.colActions": "Actions",
   "forms.retry": "Try again",
-  "formDrafts.writeUpTitle": "New write-up: choose the store, date and your name",
-  "formDrafts.intro": "Your work saves on this device as you type, so a reload or closed tab does not lose it. It is only on the server after you press Save.",
   "formDrafts.saved": "Saved to the server. This copy stays on the device for reference.",
   "formDrafts.alreadySaved": "This draft was already saved as a write-up. Saving again creates a second, separate write-up.",
   "formDrafts.saveAnother": "Edit as a new write-up",

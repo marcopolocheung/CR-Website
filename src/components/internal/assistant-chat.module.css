@@ -43,6 +43,11 @@
 .window .primary { border-color: var(--cr-red); background: var(--cr-red); color: white; font-weight: 600; }
 .window .primary:hover:not(:disabled) { background: #7f0710; }
 .window button:disabled { border-color: var(--cr-control); background: #e5e5e5; color: var(--cr-muted); cursor: not-allowed; }
+.asked { display: grid; gap: 4px; padding-left: 20px; list-style: disc; }
+.changes summary, .choices summary { min-height: 44px; padding: 10px 0; cursor: pointer; font-weight: 600; }
+.changes ul { display: grid; gap: 8px; }
+.choices { flex: none; max-height: 50%; padding: 0 10px; border-top: 1px solid var(--cr-line); overflow-y: auto; }
+.choices .actions { margin: 0 0 10px; }
 .thinking { color: var(--cr-muted); }
 .error { padding: 10px; border: 1px solid var(--cr-red); border-left-width: 4px; background: #fff5f5; color: var(--cr-black); }
 .compose { flex: none; display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--cr-line); }

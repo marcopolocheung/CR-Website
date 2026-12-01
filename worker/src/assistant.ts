@@ -1,5 +1,5 @@
 import { cashierTotals, formatCents, toCents } from '../../src/lib/cashout'
-import { resolveIntents, resolveLookup, type AssistantIntent, type AssistantProposal, type ScheduleAssistantRequest, type ScheduleDraft } from '../../src/lib/scheduler/assistant'
+import { asksForShift, resolveBuild, resolveIntents, resolveLookup, type AssistantIntent, type AssistantProposal, type ScheduleAssistantRequest, type ScheduleDraft } from '../../src/lib/scheduler/assistant'
 import type { ChatPart, ChatRequest } from '../../src/lib/assistant-chat'
 import type { CashFigure } from '../../src/lib/assistant-client'
 import type { CashoutDay } from './index'
@@ -212,7 +212,7 @@ export async function proposeScheduleChanges(ai: WorkersAi, draft: ScheduleAssis
 // --- One chat for the schedule and cash ---
 
 const CHAT_SYSTEM = `You read a restaurant manager's chat message and say exactly what it asks for. One message can ask for several things. The app finds the spots, hours and cash records. You don't see who works when or any cash records, so never guess them or say someone has no shift.
-message is the new message. recent is the conversation before it, oldest first. Use recent only to understand message. A short reply such as "PM" completes the request the assistant just asked about. "What about CR2?" or "And Sunday?" asks the last question again with that change. Never repeat an earlier change unless message asks for it again.
+message is the new message. recent is the conversation before it, oldest first. Use recent only to understand message. A short reply such as "PM" completes the request the assistant just asked about. "What about CR2?" or "And Sunday?" asks the last question again with that change. Except for builds, never repeat an earlier change unless message asks for it again.
 
 operations: schedule changes that message asks for, including call-outs. Otherwise [].
 ${SCHEDULE_RULES}
@@ -223,15 +223,25 @@ lookups: questions about who works or what hours someone works, such as "Who's w
 cashQuestion: what message asks about cash for stores CR2 and CR3: drawers, cashiers' cash, deposits, turn-in, Z reports, or being over or short. Write it as one complete question in the language of message, keeping everything from the last question that message doesn't change. For example, after "How much did CR2 turn in on Nov 3?", "And CR3?" becomes "How much did CR3 turn in on Nov 3?". Leave out anything about the schedule. Don't answer it. Otherwise null.
 cashDate: when cashQuestion is about one day, that day's date, copied exactly from cashDates. A weekday, "today" or "yesterday" means its newest date there. If message only follows up on the last cash question, use that question's date. Otherwise null.
 
+buildStrategy: set only when message asks to build, make or redo the whole week's schedule, or follows up on the last build request. Use "similarWeek" for like last week, "fewestDoubles" for fewer double shifts, "fairHours" for similar hours for everyone, and otherwise "balanced". Changing one person or shift isn't a build. Otherwise null.
+buildChanges: limits to use in that build. "off" means employeeId can't work on date, or only can't work shift if one is named. "maxHours" means employeeId works at most hours that week. Use only the ids and dates given. Set unused fields to null. Put days off for a build here, not in operations. Without a build, return [].
+buildOther: true if the build also needs anything buildStrategy and buildChanges can't say, such as a required shift, more hours, a pay rule, a swap, or an unclear person or day. Never leave part of the request out without setting this to true. Otherwise false.
+If message changes the last build request, return that whole build again with the change, even if it was applied. This is the only time to repeat an earlier change.
+
 aboutSchedule: true when message is about the schedule, including who works or their hours, even if you can't tell the person or day.
-reply: one short sentence in the language of message (English or Spanish). For operations, restate what was asked. Otherwise ask for what's missing, or say you can help with schedule changes, who's working and saved cash days. Don't answer cash questions or say a change has been made.`
+reply: one short sentence in the language of message (English or Spanish). For operations, restate what was asked. Otherwise ask for what's missing, or say you can help with schedule changes, schedule previews, who's working and saved cash days. Don't answer cash questions or say a change has been made.`
 
 const lookupSchema = objectSchema({ employeeId: nullable('string'), date: nullable('string'), shift: nullable('string') })
+const buildChangeSchema = objectSchema({
+  type: { type: 'string', enum: ['off', 'maxHours'] },
+  employeeId: nullable('string'), date: nullable('string'), shift: nullable('string'), hours: nullable('number'),
+})
 const chatSchema = objectSchema({
   operations: { type: 'array', items: operationSchema }, lookups: { type: 'array', items: lookupSchema },
+  buildStrategy: nullable('string'), buildChanges: { type: 'array', items: buildChangeSchema }, buildOther: { type: 'boolean' },
   cashQuestion: nullable('string'), cashDate: nullable('string'), aboutSchedule: { type: 'boolean' }, reply: { type: 'string' },
 })
-type ChatReading = { operations: AssistantIntent[]; lookups: { employeeId: string | null; date: string | null; shift: string | null }[]; cashQuestion?: string | null; cashDate?: string | null; aboutSchedule?: boolean; reply: string }
+type ChatReading = { buildStrategy?: unknown; buildChanges?: unknown; buildOther?: unknown; operations: AssistantIntent[]; lookups: { employeeId: string | null; date: string | null; shift: string | null }[]; cashQuestion?: string | null; cashDate?: string | null; aboutSchedule?: boolean; reply: string }
 
 /** The last 14 dates, newest first, so the model looks up "Friday" instead of working it out. */
 function recentDates(today: string) {
@@ -241,9 +251,23 @@ function recentDates(today: string) {
   })
 }
 
-function scheduleParts(reading: ChatReading, draft: ScheduleDraft | null): ChatPart[] {
+const objects = (list: unknown): list is object[] => Array.isArray(list) && list.every(item => item && typeof item === 'object')
+
+/** A build is made as a whole or not at all, so anything it can't include becomes a question. */
+function buildPart({ buildStrategy, buildChanges, buildOther, operations }: ChatReading, draft: ScheduleDraft): ChatPart {
+  if (!objects(buildChanges)) throw new Error('assistant_format')
+  // Workers AI doesn't guarantee the schema, so a missing buildOther counts as true.
+  if (buildStrategy != null && (operations.length || buildOther !== false)) return { kind: 'question', question: { code: 'buildOnly' } }
+  const found = resolveBuild(buildStrategy, buildChanges, draft)
+  return 'question' in found ? { kind: 'question', ...found } : { kind: 'build', ...found }
+}
+
+function scheduleParts(reading: ChatReading, draft: ScheduleDraft | null, supports: readonly string[]): ChatPart[] {
   const { operations, lookups } = reading
-  if (!draft) return reading.aboutSchedule || operations.length || lookups.length ? [{ kind: 'openStation' }] : []
+  const building = reading.buildStrategy != null || (Array.isArray(reading.buildChanges) && reading.buildChanges.length > 0)
+  // Sites from before builds would crash on a build part.
+  if (building && !supports.includes('build')) return [{ kind: 'question', question: { code: 'unclear' } }]
+  if (!draft) return building || reading.aboutSchedule || operations.length || lookups.length ? [{ kind: 'openStation' }] : []
   const people = new Set(draft.employees.map(e => e.id))
   const known = (id: string | null | undefined) => id == null || people.has(id)
   // Suggesting only part of a request could leave the schedule wrong, so one unknown person means asking instead.
@@ -251,9 +275,10 @@ function scheduleParts(reading: ChatReading, draft: ScheduleDraft | null): ChatP
     return [{ kind: 'question', question: { code: 'unclear' } }]
   }
   const parts: ChatPart[] = []
-  if (operations.length) {
+  if (building) parts.push(buildPart(reading, draft))
+  else if (operations.length) {
     const { operations: steps, question } = resolveIntents(operations, draft)
-    parts.push(question ? { kind: 'question', question } : { kind: 'schedule', reply: reading.reply, operations: steps })
+    parts.push(question ? { kind: 'question', question, ...(asksForShift(question) ? { intents: operations } : {}) } : { kind: 'schedule', reply: reading.reply, operations: steps })
   }
   for (const lookup of lookups) {
     const found = resolveLookup({ employeeId: lookup.employeeId ?? null, date: lookup.date ?? null, shift: lookup.shift ?? null }, draft)
@@ -266,14 +291,13 @@ function scheduleParts(reading: ChatReading, draft: ScheduleDraft | null): ChatP
  * The first call only reads the message. Cash records are loaded and sent only for a cash question, in a second call
  * that gets the rewritten question and no conversation or staff list.
  */
-export async function answerChat(ai: WorkersAi, { text, to, history, draft }: ChatRequest, loadCash: () => Promise<CashoutDay[]>): Promise<ChatPart[]> {
+export async function answerChat(ai: WorkersAi, { text, to, history, draft, supports = [] }: ChatRequest, loadCash: () => Promise<CashoutDay[]>): Promise<ChatPart[]> {
   const cashDates = recentDates(to)
   const reading = await ask<ChatReading>(ai, CHAT_SYSTEM,
     JSON.stringify({ message: text, recent: history, today: cashDates[0], ...scheduleContext(draft), cashDates }), chatSchema)
-  const objects = (list: unknown) => Array.isArray(list) && list.every(item => item && typeof item === 'object')
   if (typeof reading?.reply !== 'string' || !objects(reading.operations) || !objects(reading.lookups)) throw new Error('assistant_format')
 
-  const parts = scheduleParts(reading, draft)
+  const parts = scheduleParts(reading, draft, supports)
   if (typeof reading.cashQuestion === 'string' && reading.cashQuestion.trim()) {
     try {
       const asked = reading.cashQuestion.trim().slice(0, 1000)

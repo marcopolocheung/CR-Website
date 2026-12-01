@@ -8,7 +8,6 @@ import {
   defaultRoleForRestaurant,
   defaultTemplateForRestaurant,
   expandTemplate,
-  generateSchedule,
   normalizeRoleSlug,
   preflightDiagnostics,
   rolesForRestaurant,
@@ -58,6 +57,7 @@ import { LOCALE_STORAGE_KEY, translate } from '@/lib/internal-tools/i18n'
 import RequestsPanel from './RequestsPanel'
 import { useScheduleRequests } from './useScheduleRequests'
 import { withApprovedRequests, type ScheduleRequest } from '@/lib/scheduler/requests'
+import { buildWeek, previewBuild, withHourLimits, type BuildDraft, type BuildPreview, type HourLimits } from '@/lib/scheduler/make'
 import { exclusionKey, preparePlacement, prepareRemoval, reconcileAvailability, type Placement } from '@/lib/scheduler/repair'
 import { DraftJob } from '@/lib/scheduler/draft-job'
 import { AGENT_API } from '@/lib/scheduler/agent-client'
@@ -78,7 +78,9 @@ import StaffWorkspace, { type StaffWorkspaceProps } from './StaffWorkspace'
 import SchedulingAgent from './SchedulingAgent'
 import { useShareSchedule } from '../internal/AssistantSchedule'
 import { employeeColorsFor } from './employee-colors'
-import { prepareAssistantOps } from '@/lib/scheduler/assistant'
+import { prepareAssistantOps, type BuildRequest } from '@/lib/scheduler/assistant'
+const REQUESTS_UNCONFIRMED = 'Time off and availability requests could not be confirmed with the server, so this schedule may miss a recent approval. Reload requests, then make the schedule again.'
+
 export default function SchedulerDemo({ restaurantId }: { restaurantId?: string } = {}) {
   const controller=useRef<HTMLDivElement>(null)
   const findElement=(id:string)=>controller.current?.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`)??null
@@ -92,6 +94,8 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
   const [weeks, setWeeks] = useState<WeekAssignments>({})
   // Draft-only "don't consider here" marks (date|period|role|employee); see repair.ts exclusionKey.
   const [exclusions, setExclusions] = useState<string[]>([])
+  // Draft-only hour limits by week. Staff & rules never sees them.
+  const [hourLimits, setHourLimits] = useState<Record<string, HourLimits>>({})
   const [generatedWeeks, setGeneratedWeeks] = useState<WeekAssignments>({})
   const [weekStatus, setWeekStatus] = useState<Record<string, WeekStatus>>({})
   // Staff lists and shift rules are per-week. Each weekStart gets its own roster
@@ -325,19 +329,24 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
   const canPublishEmpty=slots.length===0&&resolvedHours.days.length===7&&resolvedHours.days.every(day=>day.mode==='closed')&&!hoursBlocked
   const hoursSnapshot=useMemo(()=>buildScheduleSnapshot(slots,'published',resolvedHours.days),[slots,resolvedHours.days])
   // Scheduling checks see approved requests as dated overrides; the saved staff list never stores them.
-  const scheduleEmployees = useMemo(
+  const requestEmployees = useMemo(
     () => withApprovedRequests(employees, requestSource.record?.data, weekStart),
     [employees, requestSource.record, weekStart],
   )
+  const weekLimits = hourLimits[weekStart]
+  const scheduleEmployees = useMemo(() => withHourLimits(requestEmployees, weekLimits), [requestEmployees, weekLimits])
   const requestsUnconfirmed = requestSource.phase === 'failed' || requestSource.phase === 'uncertain'
   const ruleProblems = useMemo(() => templateProblems(template), [template])
   const t = (key: string) => translate(requestLocale, key)
   const text=useSchedulerText()
   const draftContext = JSON.stringify([restaurantId, weekStart, session.generation, active, employees, template, assignments,
-    exclusions, requestSource.record?.revision, hoursSource.page?.events, activeHoursReviews, slots])
+    exclusions, weekLimits, requestSource.record?.revision, hoursSource.page?.events, activeHoursReviews, slots])
   // Unlike draftContext, switching tools doesn't change this, so a suggestion still applies after coming back.
   const assistantKey = JSON.stringify([restaurantId, weekStart, session.generation, employees, template, assignments,
-    exclusions, requestSource.record?.revision, hoursSource.page?.events, activeHoursReviews, slots])
+    exclusions, weekLimits, requestSource.record?.revision, hoursSource.page?.events, activeHoursReviews, slots])
+  const currentAssistantKey = useRef(assistantKey)
+  currentAssistantKey.current = assistantKey
+  const buildDraft: BuildDraft = { employees: requestEmployees, template, slots, assignments, exclusions, hourLimits: weekLimits ?? {} }
   // Keeps each person's color across moves, staff changes and weeks.
   const colorRegistry = useRef<Map<string, string>>(new Map())
   colorRegistry.current = employeeColorsFor(employees.map(employee => employee.id), colorRegistry.current)
@@ -378,7 +387,7 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
     void adjustment.run(input => reconcileAvailability(input, request.employee.sourceEmployeeId, request.startDate, request.endDate), autoAdjust, 'planning.approved')
   }, [pendingApproval, requestSource.phase, requestSource.record, requestDirty, layout, weekStart])
 
-  // Readiness matches the solver: optional spots (not yet hired) never block the week.
+  // Readiness checks the saved rules, not the draft's "not this shift" marks. Optional spots (not yet hired) never block the week.
   const readinessProblems = useMemo(
     () => preflightDiagnostics(scheduleEmployees, slots.filter((slot) => slot.required)),
     [scheduleEmployees, slots],
@@ -987,6 +996,7 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
         template: cloneTemplate(template),
         weeks: cloneWeeks(weeks),
         exclusions: [...exclusions],
+        hourLimits,
         generatedWeeks: cloneWeeks(generatedWeeks),
         weekStatus: { ...weekStatus },
         diagnostics: [...diagnostics],
@@ -1013,6 +1023,7 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
     if (target) setHoursDraftReviews(current=>({...current,[target]:snapshot.hoursReviews??{}}))
     setWeeks(cloneWeeks(snapshot.weeks))
     setExclusions([...snapshot.exclusions])
+    setHourLimits(snapshot.hourLimits)
     setGeneratedWeeks(cloneWeeks(snapshot.generatedWeeks))
     setWeekStatus({ ...snapshot.weekStatus })
     setDiagnostics([`Undone: ${snapshot.label}.`])
@@ -1144,14 +1155,7 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
       previousAssignments = prior
     }
     try {
-      const result = generateSchedule(
-        { employees: scheduleEmployees, template, weekStart, slots },
-        {
-          strategy: variant,
-          referenceAssignments: previousAssignments,
-          existingAssignments: assignments.filter((assignment) => assignment.locked),
-        },
-      )
+      const result = buildWeek(buildDraft, variant, previousAssignments)
 
       if (!generationJobs.current.canCommit(job, currentDraftContext.current)) return
       if (result.status === 'INFEASIBLE') {
@@ -1174,13 +1178,11 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
       const message = generationMessage(variant, summary, previousAssignments.length || result.assignments.length)
       setDiagnostics([
         message,
-        ...(requestsUnconfirmed ? ['Time off and availability requests could not be confirmed with the server, so this schedule may miss a recent approval. Reload requests, then make the schedule again.'] : []),
+        ...(requestsUnconfirmed ? [REQUESTS_UNCONFIRMED] : []),
         ...uniqueMessages(result.diagnostics.map((diagnostic) => diagnosticLabel(diagnostic, weekStart))),
       ])
       const unchanged = assignmentFingerprint(result.assignments) === assignmentFingerprint(assignments)
-      commitSchedule('previous schedule', result.assignments)
-      setGeneratedAssignments(cloneAssignmentList(result.assignments))
-      setWeekStatus((current) => ({ ...current, [weekStart]: 'on' }))
+      commitBuilt(result.assignments)
       reportId.current += 1
       setLastReport({
         id: reportId.current,
@@ -1198,10 +1200,39 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
     }
   }
 
+  function commitBuilt(next: ScheduleAssignment[]) {
+    commitSchedule('previous schedule', next)
+    setGeneratedAssignments(cloneAssignmentList(next))
+    setWeekStatus((current) => ({ ...current, [weekStart]: 'on' }))
+  }
+
+  /** For the chat. The draft stays as it is; if it changes while last week loads, there's no preview. */
+  async function previewForChat(request: BuildRequest): Promise<BuildPreview> {
+    const failed = (code: 'notReady' | 'stale' | 'priorFailed' | 'noPriorWeek'): BuildPreview => ({ status: 'failed', reasons: [{ code }] })
+    if (assistantDisabled) return failed('notReady')
+    if (request.strategy !== 'similarWeek') return previewBuild(buildDraft, request, assignments)
+    const prior = await loadPriorWeek(shiftWeek(weekStart, -1)).catch(() => null)
+    if (currentAssistantKey.current !== assistantKey) return failed('stale')
+    if (!prior?.length) return failed(prior ? 'noPriorWeek' : 'priorFailed')
+    return previewBuild(buildDraft, request, prior)
+  }
+
+  function applyFromChat(preview: Extract<BuildPreview, { status: 'ready' }>) {
+    setExternalAvailability(false)
+    changeView('schedule')
+    adjustment.clearReport()
+    commitBuilt(preview.assignments)
+    setExclusions(preview.exclusions)
+    setHourLimits((current) => ({ ...current, [weekStart]: preview.hourLimits }))
+    setDiagnostics(requestsUnconfirmed ? [REQUESTS_UNCONFIRMED] : [])
+  }
+
   function reset() {
     // Inline confirm in the header calls this only after an explicit second click.
     // remember() keeps the pre-reset state so Undo can bring it back.
     remember('started over')
+    setExclusions([])
+    setHourLimits({})
     setEmployees(cloneEmployeeList(defaultRoster))
     setTemplate(cloneTemplate(undefined, restaurantId))
     setWeeks({})
@@ -1356,6 +1387,14 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
     remember('allowed an employee back on a shift')
     adjustment.clearReport()
     setExclusions(current => current.filter(k => k !== key))
+  }
+
+  function removeHourLimit(employeeId: string) {
+    if (adjustment.busy || isGenerating || weekLimits?.[employeeId] === undefined) return
+    remember('removed an hour limit')
+    adjustment.clearReport()
+    const { [employeeId]: _removed, ...rest } = weekLimits
+    setHourLimits(current => ({ ...current, [weekStart]: rest }))
   }
 
   function setEmployeeAssignment(slotId: string, employeeId: string) {
@@ -1626,10 +1665,11 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
     effectiveSlots:slots.map(slot=>({...slot,date:slot.date??dateForDay(weekStart,slot.day)})),
   }:{}
 
+  const assistantDisabled = isGenerating || adjustment.busy || mutationBusy || ruleProblems.length > 0 || requestDirty || hoursBlocked
   useShareSchedule(requestStation, weekStart && !storeLoading && !storeOffline ? {
     station: requestStation, stationName: restaurantName ?? requestStation, weekStart, draftKey: assistantKey,
     input: { employees: scheduleEmployees, slots, assignments, exclusions }, colors: colorRegistry.current, active,
-    disabled: isGenerating || adjustment.busy || mutationBusy || ruleProblems.length > 0 || requestDirty || hoursBlocked,
+    disabled: assistantDisabled, requestsUnconfirmed, previewBuild: previewForChat, applyBuild: applyFromChat,
     apply: ops => { setExternalAvailability(false); changeView('schedule'); void adjustment.run(input => prepareAssistantOps(input, ops), autoAdjust, 'planning.ai.done') },
     record: (employeeId, date) => { setRequestPrefill({ id: crypto.randomUUID(), employeeId, date }); changeView('requests', true) },
   } : null)
@@ -1849,7 +1889,7 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
         <fieldset disabled={mutationBusy}>
           <PlanningWorkspace data={scheduleWorkspace} locale={requestLocale} auto={autoAdjust} onAuto={setAutoAdjust} busy={adjustment.busy}
             disabled={!active||storeLoading||storeOffline||hoursBlocked} report={adjustment.report} error={adjustment.error}
-            onPlace={placeInWorkspace} exclusions={exclusions} onRemove={removeFromWorkspace} onAllow={allowInWorkspace}
+            onPlace={placeInWorkspace} exclusions={exclusions} onRemove={removeFromWorkspace} onAllow={allowInWorkspace} hourLimits={weekLimits ?? {}} onRemoveLimit={removeHourLimit}
             onAdjust={()=>{setExternalAvailability(false);void adjustment.run(input=>input.assignments,true)}}
             onRequest={(employeeId,date)=>{setRequestPrefill({id:crypto.randomUUID(),employeeId,date});changeView('requests',true)}}
             onEmployee={employeeId=>{setStaffQuery(employees.find(e=>e.id===employeeId)?.name??'');openEmployeeSettings();setStaffPanelRequest({open:{employeeId}})}}/>
