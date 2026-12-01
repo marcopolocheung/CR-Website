@@ -1,10 +1,12 @@
 import { DAYS, DEFAULT_PRIORITY } from './types'
+import { exclusionKey } from './repair'
 import type {
   DayOfWeek,
   Diagnostic,
   Employee,
   GenerateScheduleResult,
   ScheduleAssignment,
+  ScheduleStrategy,
   SchedulerInput,
   ShiftPeriod,
   StaffingSlot,
@@ -45,9 +47,9 @@ const WEIGHT_PROFILES: CandidateWeights[] = [
   { day: 8, hour: 4, addDay: 4, double: 12, keep: 0 },
 ]
 
-export const SCHEDULE_STRATEGIES = ['balanced', 'fewestDoubles', 'similarWeek', 'fairHours'] as const
+export { SCHEDULE_STRATEGIES, type ScheduleStrategy } from './types'
 
-export type ScheduleStrategy = (typeof SCHEDULE_STRATEGIES)[number]
+type IsCandidate = (employee: Employee, slot: StaffingSlot) => boolean
 
 type GenerateOptions = {
   existingAssignments?: ScheduleAssignment[]
@@ -59,13 +61,20 @@ type GenerateOptions = {
   strategy?: ScheduleStrategy
   /** Schedule to stay close to when the strategy is `similarWeek`. */
   referenceAssignments?: ScheduleAssignment[]
+  /** Draft "not this shift" marks (see repair.ts exclusionKey). A Keep on a marked spot still wins. */
+  exclusions?: readonly string[]
 }
 
 export function generateSchedule(input: SchedulerInput, options: GenerateOptions = {}): GenerateScheduleResult {
   const allSlots = input.slots ?? expandTemplate(input.template, input.weekStart)
   const slots = allSlots.filter((slot) => slot.required)
   const optionalSlots = allSlots.filter((slot) => !slot.required)
-  const diagnostics = preflightDiagnostics(input.employees, slots)
+  const lockedAssignments = (options.existingAssignments ?? []).filter((assignment) => assignment.locked)
+  const lockedBySlot = Object.fromEntries(lockedAssignments.map((assignment) => [assignment.slotId, assignment.employeeId]))
+  const excluded = new Set(options.exclusions)
+  const isCandidate: IsCandidate = (employee, slot) =>
+    basicCandidate(employee, slot) && (lockedBySlot[slot.id] === employee.id || !excluded.has(exclusionKey(slot, employee.id)))
+  const diagnostics = preflightDiagnostics(input.employees, slots, isCandidate)
   const blockingDiagnostics = diagnostics.filter((diagnostic) => diagnostic.code.startsWith('no_') || diagnostic.code.startsWith('insufficient_'))
 
   if (blockingDiagnostics.length > 0) {
@@ -81,8 +90,6 @@ export function generateSchedule(input: SchedulerInput, options: GenerateOptions
   const referenceBySlot = new Map(
     (options.referenceAssignments ?? []).map((assignment) => [assignment.slotId, assignment.employeeId]),
   )
-  const lockedAssignments = (options.existingAssignments ?? []).filter((assignment) => assignment.locked)
-  const lockedBySlot = Object.fromEntries(lockedAssignments.map((assignment) => [assignment.slotId, assignment.employeeId]))
   const maxNodes = options.maxNodes ?? 250000
 
   let bestAssignments: ScheduleAssignment[] | null = null
@@ -98,6 +105,7 @@ export function generateSchedule(input: SchedulerInput, options: GenerateOptions
       weights,
       referenceBySlot,
       maxNodes,
+      isCandidate,
     })
 
     if ('diagnostic' in attempt) {
@@ -152,7 +160,7 @@ export function generateSchedule(input: SchedulerInput, options: GenerateOptions
 
   // Optional cover never blocks a week, so it is filled best-effort after the
   // required assignments are fixed. A missing optional spot stays open.
-  const assignments = fillOptionalSlots(input.employees, allSlots, optionalSlots, bestAssignments)
+  const assignments = fillOptionalSlots(input.employees, allSlots, optionalSlots, bestAssignments, isCandidate)
 
   return {
     status: 'FEASIBLE',
@@ -173,6 +181,7 @@ function fillOptionalSlots(
   allSlots: StaffingSlot[],
   optionalSlots: StaffingSlot[],
   requiredAssignments: ScheduleAssignment[],
+  isCandidate: IsCandidate,
 ): ScheduleAssignment[] {
   if (optionalSlots.length === 0) return requiredAssignments
   const slotsById = new Map(allSlots.map((slot) => [slot.id, slot]))
@@ -194,7 +203,7 @@ function fillOptionalSlots(
   const filled = [...requiredAssignments]
   for (const slot of ordered) {
     const pick = employees
-      .filter((employee) => basicCandidate(employee, slot) && canAssign(employees, employee, slot, state))
+      .filter((employee) => isCandidate(employee, slot) && canAssign(employees, employee, slot, state))
       .sort(
         (a, b) =>
           priorityOf(a) - priorityOf(b) ||
@@ -229,6 +238,7 @@ function searchSchedule({
   weights,
   referenceBySlot,
   maxNodes,
+  isCandidate,
 }: {
   employees: Employee[]
   slots: StaffingSlot[]
@@ -236,6 +246,7 @@ function searchSchedule({
   weights: CandidateWeights
   referenceBySlot: Map<string, string>
   maxNodes: number
+  isCandidate: IsCandidate
 }): SearchResult {
   const state: SolverState = {
     assignments: new Map(),
@@ -278,7 +289,7 @@ function searchSchedule({
     if (visitedNodes > maxNodes) return false
     if (remainingSlots.length === 0) return true
 
-    const next = chooseNextSlot(employees, remainingSlots, state, weights, referenceBySlot)
+    const next = chooseNextSlot(employees, remainingSlots, state, weights, referenceBySlot, isCandidate)
     if (!next) return false
     const { slot, candidates, remaining } = next
     for (const employee of candidates) {
@@ -340,11 +351,11 @@ function hoursDeviation(employees: Employee[], slots: StaffingSlot[], assignment
   return Math.round(hours.reduce((total, value) => total + Math.abs(value - average), 0) * 10) / 10
 }
 
-export function preflightDiagnostics(employees: Employee[], slots: StaffingSlot[]): Diagnostic[] {
+export function preflightDiagnostics(employees: Employee[], slots: StaffingSlot[], isCandidate: IsCandidate = basicCandidate): Diagnostic[] {
   const diagnostics: Diagnostic[] = []
 
   for (const slot of slots) {
-    const candidates = employees.filter((employee) => basicCandidate(employee, slot))
+    const candidates = employees.filter((employee) => isCandidate(employee, slot))
     if (candidates.length === 0) {
       diagnostics.push({
         code: `no_${slot.role}_candidate`,
@@ -361,7 +372,7 @@ export function preflightDiagnostics(employees: Employee[], slots: StaffingSlot[
   for (const [key, shiftSlots] of groups.entries()) {
     const [day, period] = key.split(':') as [DayOfWeek, ShiftPeriod]
     const availableEmployees = employees.filter((employee) =>
-      shiftSlots.some((slot) => basicCandidate(employee, slot)),
+      shiftSlots.some((slot) => isCandidate(employee, slot)),
     )
     if (availableEmployees.length < shiftSlots.length) {
       diagnostics.push({
@@ -376,7 +387,7 @@ export function preflightDiagnostics(employees: Employee[], slots: StaffingSlot[
     for (const role of roles) {
       const roleSlots = shiftSlots.filter((slot) => slot.role === role)
       const roleCandidates = employees.filter((employee) =>
-        roleSlots.some((slot) => basicCandidate(employee, slot)),
+        roleSlots.some((slot) => isCandidate(employee, slot)),
       )
       if (roleCandidates.length < roleSlots.length) {
         diagnostics.push({
@@ -470,9 +481,10 @@ function orderCandidates(
   state: SolverState,
   weights: CandidateWeights,
   referenceBySlot: Map<string, string>,
+  isCandidate: IsCandidate,
 ) {
   return employees
-    .filter((employee) => basicCandidate(employee, slot))
+    .filter((employee) => isCandidate(employee, slot))
     .sort(
       (a, b) =>
         candidateScore(a, slot, state, weights, referenceBySlot) -
@@ -486,6 +498,7 @@ function chooseNextSlot(
   state: SolverState,
   weights: CandidateWeights,
   referenceBySlot: Map<string, string>,
+  isCandidate: IsCandidate,
 ) {
   let best:
     | {
@@ -497,7 +510,7 @@ function chooseNextSlot(
 
   for (let index = 0; index < slots.length; index += 1) {
     const slot = slots[index]
-    const candidates = orderCandidates(employees, slot, state, weights, referenceBySlot).filter((employee) =>
+    const candidates = orderCandidates(employees, slot, state, weights, referenceBySlot, isCandidate).filter((employee) =>
       canAssign(employees, employee, slot, state),
     )
     if (candidates.length === 0) return null

@@ -8,7 +8,6 @@ import {
   defaultRoleForRestaurant,
   defaultTemplateForRestaurant,
   expandTemplate,
-  generateSchedule,
   normalizeRoleSlug,
   preflightDiagnostics,
   rolesForRestaurant,
@@ -58,6 +57,7 @@ import { LOCALE_STORAGE_KEY, translate } from '@/lib/internal-tools/i18n'
 import RequestsPanel from './RequestsPanel'
 import { useScheduleRequests } from './useScheduleRequests'
 import { withApprovedRequests, type ScheduleRequest } from '@/lib/scheduler/requests'
+import { buildWeek } from '@/lib/scheduler/make'
 import { exclusionKey, preparePlacement, prepareRemoval, reconcileAvailability, type Placement } from '@/lib/scheduler/repair'
 import { DraftJob } from '@/lib/scheduler/draft-job'
 import { AGENT_API } from '@/lib/scheduler/agent-client'
@@ -378,7 +378,7 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
     void adjustment.run(input => reconcileAvailability(input, request.employee.sourceEmployeeId, request.startDate, request.endDate), autoAdjust, 'planning.approved')
   }, [pendingApproval, requestSource.phase, requestSource.record, requestDirty, layout, weekStart])
 
-  // Readiness matches the solver: optional spots (not yet hired) never block the week.
+  // Readiness checks the saved rules, not the draft's "not this shift" marks. Optional spots (not yet hired) never block the week.
   const readinessProblems = useMemo(
     () => preflightDiagnostics(scheduleEmployees, slots.filter((slot) => slot.required)),
     [scheduleEmployees, slots],
@@ -1144,14 +1144,7 @@ export default function SchedulerDemo({ restaurantId }: { restaurantId?: string 
       previousAssignments = prior
     }
     try {
-      const result = generateSchedule(
-        { employees: scheduleEmployees, template, weekStart, slots },
-        {
-          strategy: variant,
-          referenceAssignments: previousAssignments,
-          existingAssignments: assignments.filter((assignment) => assignment.locked),
-        },
-      )
+      const result = buildWeek({ employees: scheduleEmployees, template, slots, assignments, exclusions, hourLimits: {} }, variant, previousAssignments)
 
       if (!generationJobs.current.canCommit(job, currentDraftContext.current)) return
       if (result.status === 'INFEASIBLE') {
