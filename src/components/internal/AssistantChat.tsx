@@ -8,8 +8,8 @@ import { highlight, highlightNames, type HighlightName } from '@/lib/assistant-h
 import { formatCents } from '@/lib/cashout'
 import { SessionChangedError } from '@/lib/internal-tools/manager-session'
 import { StoreAuthError } from '@/lib/schedule-store'
-import { dateForDay, formatRoleLabel, formatTimeRange, SCHEDULE_STRATEGIES, type Employee, type ScheduleAssignment, type StaffingSlot } from '@/lib/scheduler'
-import { AssistantStepProblem, prepareAssistantOps, type AssistantOp, type AssistantQuestion, type BuildRequest } from '@/lib/scheduler/assistant'
+import { dateForDay, formatRoleLabel, formatTimeRange, PERIODS, SCHEDULE_STRATEGIES, type Employee, type ScheduleAssignment, type ShiftPeriod, type StaffingSlot } from '@/lib/scheduler'
+import { answerShift, asksForShift, AssistantStepProblem, prepareAssistantOps, type AssistantIntent, type AssistantOp, type AssistantQuestion, type BuildRequest } from '@/lib/scheduler/assistant'
 import type { BuildReason } from '@/lib/scheduler/make'
 import { planningDate, planningWeek } from '../scheduler/planning-format'
 import RoleBadge from '../scheduler/RoleBadge'
@@ -198,6 +198,17 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     setBusy(false)
   }
 
+  /** Finishes the request in the browser, using the draft it was asked about. No AI call. */
+  function chooseShift(asked: AssistantIntent[], shift: ShiftPeriod, sent: Sent) {
+    const draft = draftFor(sent)
+    if (busy || !draft) return
+    const { operations, question, intents } = answerShift(asked, draft, shift)
+    setFailure(null)
+    setMessages(list => [...list, { id: nextId.current++, from: 'manager', text: shift, sent }])
+    addReply([question ? { kind: 'question', question, ...(asksForShift(question) ? { intents } : {}) } : { kind: 'schedule', reply: '', operations }], sent)
+    input.current?.focus({ preventScroll: true })
+  }
+
   async function send(event: FormEvent) {
     event.preventDefault()
     const message = text.trim()
@@ -314,7 +325,14 @@ export default function AssistantChat({ token, onDenied }: { token: string; onDe
     if (part.kind === 'text') return <p>{prose(part.text, sent)}</p>
     if (part.kind === 'openStation') return <p>{t('chat.openStation')}</p>
     if (part.kind === 'failed') return <p role="alert">{t(`assistant.${assistantFailure(502, part.error)}`)}</p>
-    if (part.kind === 'question') return <p>{line(describeQuestion(part.question, sent), sent)}</p>
+    if (part.kind === 'question') {
+      const { intents } = part
+      return <>
+        <p>{line(describeQuestion(part.question, sent), sent)}</p>
+        {intents && sent && !busy && message === messages.at(-1) && <div className={styles.actions} data-shift-answers>{PERIODS.map(shift =>
+          <button key={shift} type="button" onClick={() => chooseShift(intents, shift, sent)}>{shift}</button>)}</div>}
+      </>
+    }
     if (!sent) return null
     if (part.kind === 'shifts') return shiftsPart(part, sent)
     const onOpen = () => router.push(`/scheduler-demo/${sent.station}`)

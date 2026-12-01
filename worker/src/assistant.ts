@@ -1,5 +1,5 @@
 import { cashierTotals, formatCents, toCents } from '../../src/lib/cashout'
-import { resolveBuild, resolveIntents, resolveLookup, type AssistantIntent, type AssistantProposal, type ScheduleAssistantRequest, type ScheduleDraft } from '../../src/lib/scheduler/assistant'
+import { asksForShift, resolveBuild, resolveIntents, resolveLookup, type AssistantIntent, type AssistantProposal, type ScheduleAssistantRequest, type ScheduleDraft } from '../../src/lib/scheduler/assistant'
 import type { ChatPart, ChatRequest } from '../../src/lib/assistant-chat'
 import type { CashFigure } from '../../src/lib/assistant-client'
 import type { CashoutDay } from './index'
@@ -278,7 +278,7 @@ function scheduleParts(reading: ChatReading, draft: ScheduleDraft | null, suppor
   if (building) parts.push(buildPart(reading, draft))
   else if (operations.length) {
     const { operations: steps, question } = resolveIntents(operations, draft)
-    parts.push(question ? { kind: 'question', question } : { kind: 'schedule', reply: reading.reply, operations: steps })
+    parts.push(question ? { kind: 'question', question, ...(asksForShift(question) ? { intents: operations } : {}) } : { kind: 'schedule', reply: reading.reply, operations: steps })
   }
   for (const lookup of lookups) {
     const found = resolveLookup({ employeeId: lookup.employeeId ?? null, date: lookup.date ?? null, shift: lookup.shift ?? null }, draft)

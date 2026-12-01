@@ -79,6 +79,11 @@ def undo(page):
     page.locator('#scheduler-panel-schedule').get_by_role('button', name='Undo', exact=True).click()
 
 
+def settled(chat):
+    """The chat grows as it opens, so sizes are only right after that."""
+    chat.evaluate('e => Promise.all(e.getAnimations().map(animation => animation.finished)).then(() => null)')
+
+
 def loading(page, store):
     """Waits until last week is being loaded, then lets later requests through and returns the held ones."""
     for _ in range(50):
@@ -225,6 +230,7 @@ def check_buttons(browser, url, artifacts):
         page.get_by_role('button', name=re.compile('^(Open assistant|Abrir asistente)')).click()
         chat = page.locator('[data-assistant-chat]')
         chat.get_by_text(label, exact=True).click()
+        settled(chat)
         page.screenshot(path=str(artifacts / f'build-buttons-phone-{language[:2].lower()}.png'))
         for button in chat.locator('[data-build-choices] button, [data-build-choices] summary').all():
             assert button.bounding_box()['height'] >= 44
@@ -267,6 +273,7 @@ def check_typed(browser, url, artifacts):
     assert 'recurringAvailability' not in str(sent) and 'maxDaysPerWeek' not in str(sent), sent
     assert chats.board(page) == before
     expect(limits(page)).to_have_count(0)
+    settled(chat)
     page.screenshot(path=str(artifacts / 'build-typed-desktop.png'))
     apply_button(chat).click()
     expect(fixtures.filled_cells(page)).to_have_count(7)
@@ -352,6 +359,7 @@ def check_typed(browser, url, artifacts):
     expect(apply_button(chat)).to_have_count(0)
     assert chats.board(page) == before
     expect(limits(page)).to_have_count(0)
+    settled(chat)
     page.screenshot(path=str(artifacts / 'build-failed-desktop.png'))
     finish(context, errors)
 
@@ -376,12 +384,103 @@ def check_typed(browser, url, artifacts):
     finish(context, errors)
 
 
+def check_shifts(browser, url, artifacts):
+    def need_shift(body):
+        day = chats.day_of(body, 'Friday')
+        return 200, [{'kind': 'question', 'question': {'code': 'needShift', 'employeeId': 'fixture-ana', 'date': day}, 'intents': [
+            {'type': 'place', 'employeeId': 'fixture-ana', 'date': None, 'shift': None, 'otherEmployeeId': None, 'toDate': day, 'toShift': None, 'role': None}]}]
+
+    def shift_button(chat, shift):
+        return chat.locator('[data-shift-answers]').get_by_role('button', name=shift, exact=True)
+
+    # Choosing AM finishes the request in the browser. The week has an open AM spot each day.
+    context, page, store, errors = start(browser, url, reply=need_shift, build=False)
+    before = chats.board(page)
+    chat = chats.open_chat(page)
+    chats.say(chat, 'Put Ana on Friday')
+    settled(chat)
+    for shift in ('AM', 'PM'):
+        expect(shift_button(chat, shift)).to_be_visible()
+        assert shift_button(chat, shift).bounding_box()['height'] >= 44
+    page.screenshot(path=str(artifacts / 'shift-buttons-desktop.png'))
+    shift_button(chat, 'AM').press('Enter')
+    expect(chat.locator('[data-chat-message="manager"]').last).to_contain_text('AM')
+    expect(chats.replies(chat).last).to_contain_text(re.compile('Put.*Ana Sample.*on.*Fri, '))
+    expect(chat.locator('[data-shift-answers]')).to_have_count(0)
+    expect(chat.get_by_label('Message', exact=True)).to_be_focused()
+    assert len(store.sent) == 1 and chats.board(page) == before
+    chats.replies(chat).last.get_by_role('button', name='Apply to draft', exact=True).click()
+    page.wait_for_function('() => document.querySelector(\'[data-planning-slot^="friday-"]\').dataset.employeeId === "fixture-ana"')
+    assert len(store.sent) == 1
+    finish(context, errors)
+
+    # An answer that still doesn't fit gets another question, also without AI.
+    context, page, store, errors = start(browser, url, reply=need_shift, build=False)
+    chat = chats.open_chat(page)
+    chats.say(chat, 'Put Ana on Friday')
+    shift_button(chat, 'PM').click()
+    expect(chats.replies(chat).last).to_contain_text('There is no open spot for')
+    expect(chat.locator('[data-shift-answers]')).to_have_count(0)
+    assert len(store.sent) == 1
+    finish(context, errors)
+
+    # The answer uses the draft from the first message, so it can't be applied if the draft changed.
+    context, page, store, errors = start(browser, url, reply=need_shift)
+    friday_slot = page.locator('[data-planning-slot^="friday-"]')
+    friday_slot.locator('[id^="planning-person-"]').click()
+    page.get_by_role('button', name='Remove from this shift', exact=True).first.click()
+    chat = chats.open_chat(page)
+    expect(chat).to_be_visible()
+    chats.say(chat, 'Put Ana on Friday')
+    expect(shift_button(chat, 'AM')).to_be_visible()
+    page.locator('[data-planning-slot] button[aria-pressed]').first.click()
+    shift_button(chat, 'AM').click()
+    assert len(store.sent) == 1
+    expect(chat.get_by_role('button', name='Apply to draft', exact=True, disabled=False)).to_have_count(0)
+    finish(context, errors)
+
+    # Typing the answer still works. The buttons show only on the latest message, when it has what they need.
+    context, page, store, errors = start(browser, url, reply=need_shift, build=False)
+    chat = chats.open_chat(page)
+    chats.say(chat, 'Put Ana on Friday')
+    expect(chat.locator('[data-shift-answers]')).to_have_count(1)
+    store.hold = True
+    chats.say(chat, 'PM')
+    expect(chat.get_by_text('Thinking…', exact=True)).to_be_visible()
+    expect(chat.locator('[data-shift-answers]')).to_have_count(0)
+    page.wait_for_timeout(200)
+    for route, body in store.held:
+        store.answer(route, body)
+    store.hold = False
+    expect(chats.replies(chat)).to_have_count(2)
+    expect(chat.locator('[data-shift-answers]')).to_have_count(1)
+    assert len(store.sent) == 2
+    store.reply = lambda body: (200, [{'kind': 'question', 'question': {'code': 'needShift', 'employeeId': 'fixture-ana', 'date': chats.day_of(body, 'Friday')}}])
+    chats.say(chat, 'An older Worker')
+    expect(chats.replies(chat)).to_have_count(3)
+    expect(chat.locator('[data-shift-answers]')).to_have_count(0)
+    finish(context, errors)
+
+    # Phone width in Spanish.
+    context, page, store, errors = start(browser, url, reply=need_shift, width=375, build=False)
+    page.get_by_role('button', name='Español', exact=True).click()
+    page.get_by_role('button', name='Abrir asistente', exact=True).click()
+    chat = page.locator('[data-assistant-chat]')
+    chat.get_by_label('Mensaje', exact=True).fill('Pon a Ana el viernes')
+    chat.get_by_label('Mensaje', exact=True).press('Enter')
+    expect(shift_button(chat, 'PM')).to_be_visible()
+    settled(chat)
+    page.screenshot(path=str(artifacts / 'shift-buttons-phone-es.png'))
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    finish(context, errors)
+
+
 def finish(context, errors):
     chats.finish(context, errors)
 
 
 if __name__ == '__main__':
-    checks = {'buttons': check_buttons, 'typed': check_typed}
+    checks = {'buttons': check_buttons, 'typed': check_typed, 'shifts': check_shifts}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--url', default='http://127.0.0.1:3010')
     parser.add_argument('--artifacts', default='/tmp/cr-build-chat')

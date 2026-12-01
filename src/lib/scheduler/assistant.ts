@@ -46,31 +46,49 @@ export const scheduleAssistantRequestSchema = scheduleDraftSchema.extend({ text:
 export type ScheduleDraft = z.infer<typeof scheduleDraftSchema>
 export type ScheduleAssistantRequest = z.infer<typeof scheduleAssistantRequestSchema>
 
-class NeedsAnswer extends Error {
-  constructor(public question: AssistantQuestion) { super(question.code) }
-}
+/** True for questions that AM or PM alone answers. */
+export const asksForShift = (question?: AssistantQuestion) => question?.code === 'needShift' || question?.code === 'whichShift'
 
-/** Finds the exact spots for each request. If anything doesn't match exactly, it returns a question and no steps. */
-export function resolveIntents(intents: readonly AssistantIntent[], draft: {
+/** The shift an "AM or PM?" question is about. */
+type ShiftField = 'shift' | 'toShift'
+class NeedsAnswer extends Error {
+  constructor(public question: AssistantQuestion, public field?: ShiftField) { super(question.code) }
+}
+type IntentDraft = {
   slots: readonly { id: string; date?: string; period: string; role: string }[]
   assignments: readonly { slotId: string; employeeId: string }[]
-}): { operations: AssistantOp[]; question?: AssistantQuestion } {
+}
+type Resolved = { operations: AssistantOp[]; question?: AssistantQuestion }
+
+/** Finds the exact spots for each request. If anything doesn't match exactly, it returns a question and no steps. */
+export function resolveIntents(intents: readonly AssistantIntent[], draft: IntentDraft): Resolved {
+  return resolveWithMissing(intents, draft).resolved
+}
+
+/** Fills in the shift that resolveIntents asked about, then tries again. With no shift missing, nothing changes. */
+export function answerShift(intents: readonly AssistantIntent[], draft: IntentDraft, shift: ShiftPeriod): Resolved & { intents: AssistantIntent[] } {
+  const { missing } = resolveWithMissing(intents, draft)
+  const answered = intents.map((intent, index) => missing?.index === index ? { ...intent, [missing.field]: shift } : intent)
+  return { ...resolveIntents(answered, draft), intents: answered }
+}
+
+function resolveWithMissing(intents: readonly AssistantIntent[], draft: IntentDraft): { resolved: Resolved; missing?: { index: number; field: ShiftField } } {
   const holder = new Map(draft.assignments.map(a => [a.slotId, a.employeeId]))
   const taken = new Set<string>()
-  const ask = (question: AssistantQuestion): never => { throw new NeedsAnswer(question) }
+  const ask = (question: AssistantQuestion, field?: ShiftField): never => { throw new NeedsAnswer(question, field) }
   const day = (value: string | null) => (value && draft.slots.some(s => s.date === value) ? value : ask({ code: 'needDay' }))
   const period = (value: string | null | undefined) =>
     (value == null ? null : PERIODS.some(p => p === value) ? value : ask({ code: 'unclear' }))
   const on = (date: string, shift: string | null) => draft.slots.filter(s => s.date === date && (!shift || s.period === shift))
 
-  const spotOf = (employeeId: string, date: string, shift: string | null) => {
+  const spotOf = (employeeId: string, date: string, shift: string | null, field: ShiftField) => {
     const found = on(date, shift).filter(s => holder.get(s.id) === employeeId)
     if (found.length === 1) return found[0].id
-    return ask({ code: !found.length ? 'notWorking' : shift ? 'unclear' : 'whichShift', employeeId, date, shift })
+    return ask({ code: !found.length ? 'notWorking' : shift ? 'unclear' : 'whichShift', employeeId, date, shift }, found.length && !shift ? field : undefined)
   }
   const destination = (employeeId: string, otherEmployeeId: string | null, date: string, shift: string | null, role: string | null) => {
-    if (otherEmployeeId) return spotOf(otherEmployeeId, date, shift)
-    if (!shift) return ask({ code: 'needShift', employeeId, date })
+    if (otherEmployeeId) return spotOf(otherEmployeeId, date, shift, 'toShift')
+    if (!shift) return ask({ code: 'needShift', employeeId, date }, 'toShift')
     const open = on(date, shift).filter(s => !holder.get(s.id) && !taken.has(s.id) && (!role || s.role === role))
     if (!open.length) return ask({ code: 'noOpen', employeeId, date, shift })
     if (new Set(open.map(s => s.role)).size > 1) return ask({ code: 'whichPosition', employeeId, date, shift })
@@ -84,10 +102,10 @@ export function resolveIntents(intents: readonly AssistantIntent[], draft: {
     const date = intent.date ?? null, toDate = intent.toDate ?? null
     if (!employeeId) return ask({ code: 'unclear' })
     if (type === 'callout') return { type, employeeId, date: day(date) }
-    if (type === 'remove') return { type, slotId: spotOf(employeeId, day(date), shift) }
+    if (type === 'remove') return { type, slotId: spotOf(employeeId, day(date), shift, 'shift') }
     if (type === 'swap') {
       if (!otherEmployeeId || otherEmployeeId === employeeId) return ask({ code: 'unclear' })
-      return { type, slotId: spotOf(employeeId, day(date ?? toDate), shift), otherSlotId: spotOf(otherEmployeeId, day(toDate ?? date), toShift) }
+      return { type, slotId: spotOf(employeeId, day(date ?? toDate), shift, 'shift'), otherSlotId: spotOf(otherEmployeeId, day(toDate ?? date), toShift, 'toShift') }
     }
     if (type === 'place') {
       // Placing someone never takes them off another spot, so a different "from" contradicts the request.
@@ -96,16 +114,21 @@ export function resolveIntents(intents: readonly AssistantIntent[], draft: {
       return { type, slotId: destination(employeeId, otherEmployeeId, day(at), when, role), employeeId }
     }
     if (type !== 'move') return ask({ code: 'unclear' })
-    const fromSlotId = spotOf(employeeId, day(date), shift)
+    const fromSlotId = spotOf(employeeId, day(date), shift, 'shift')
     const slotId = destination(employeeId, otherEmployeeId, day(toDate ?? date), toShift, role)
     return slotId === fromSlotId ? ask({ code: 'unclear' }) : { type: 'place', slotId, employeeId, fromSlotId }
   }
 
+  const operations: AssistantOp[] = []
   try {
-    return { operations: intents.map(resolve) }
+    for (const intent of intents) operations.push(resolve(intent))
+    return { resolved: { operations } }
   } catch (error) {
     if (!(error instanceof NeedsAnswer)) throw error
-    return { operations: [], question: error.question }
+    return {
+      resolved: { operations: [], question: error.question },
+      ...(error.field ? { missing: { index: operations.length, field: error.field } } : {}),
+    }
   }
 }
 

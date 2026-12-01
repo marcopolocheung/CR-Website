@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { sample, slots as fixtureSlots } from '../../components/scheduler-prototype/model'
-import { AssistantStepProblem, prepareAssistantOps, resolveBuild, resolveIntents, type AssistantIntent, resolveLookup, type ScheduleDraft } from './assistant'
+import { answerShift, AssistantStepProblem, prepareAssistantOps, resolveBuild, resolveIntents, type AssistantIntent, resolveLookup, type ScheduleDraft } from './assistant'
 import { repairSchedule } from './repair'
 import { validateSchedule } from './validator'
 
@@ -224,4 +224,50 @@ test('one change that cannot be used rejects the whole build', () => {
   for (const strategy of ['cheapest', '', undefined, null, 3]) assert.deepEqual(resolveBuild(strategy, [], buildDraft), { question: { code: 'unclear' } })
   assert.deepEqual(resolveBuild('balanced', Array(21).fill(fine), buildDraft), { question: { code: 'unclear' } })
   assert('request' in resolveBuild('balanced', Array(20).fill(fine), buildDraft))
+})
+
+// --- Answering "AM or PM?" ---
+
+/** On Saturday, Kevin and Maria both work AM and PM. */
+const doubles = () => {
+  const { slots, assignments } = week()
+  const also: Record<string, string> = { [`${SAT}-am2`]: 'kevin', [`${SAT}-pm2`]: 'maria' }
+  return { slots, assignments: assignments.map(a => ({ ...a, employeeId: also[a.slotId] ?? a.employeeId })) }
+}
+
+test('choosing a shift fills in only the missing one', () => {
+  const answers = (shift: 'AM' | 'PM', asked: AssistantIntent, filled: Partial<AssistantIntent>, operation: unknown) => {
+    const before = JSON.stringify(asked)
+    assert.match(resolveIntents([asked], doubles()).question?.code ?? '', /^(needShift|whichShift)$/)
+    assert.deepEqual(answerShift([asked], doubles(), shift), { operations: [operation], intents: [{ ...asked, ...filled }] })
+    assert.equal(JSON.stringify(asked), before)
+  }
+  answers('PM', intent('place', { employeeId: 'chris', toDate: WED, role: 'server' }), { toShift: 'PM' }, { type: 'place', slotId: 'wed-1', employeeId: 'chris' })
+  // Covering for someone who works both shifts.
+  answers('PM', intent('place', { employeeId: 'chris', otherEmployeeId: 'kevin', toDate: SAT }), { toShift: 'PM' }, { type: 'place', slotId: `${SAT}-pm1`, employeeId: 'chris' })
+  answers('AM', intent('remove', { employeeId: 'kevin', date: SAT }), { shift: 'AM' }, { type: 'remove', slotId: `${SAT}-am2` })
+  // Where a move starts, then where it ends.
+  answers('AM', intent('move', { employeeId: 'kevin', date: SAT, toDate: WED, toShift: 'PM', role: 'server' }), { shift: 'AM' },
+    { type: 'place', slotId: 'wed-1', employeeId: 'kevin', fromSlotId: `${SAT}-am2` })
+  answers('PM', intent('move', { employeeId: 'luis', date: MON, toDate: WED, role: 'server' }), { toShift: 'PM' },
+    { type: 'place', slotId: 'wed-1', employeeId: 'luis', fromSlotId: `${MON}-am2` })
+})
+
+test('a swap can ask for each person in turn', () => {
+  const swap = intent('swap', { employeeId: 'kevin', date: SAT, otherEmployeeId: 'maria' })
+  const first = answerShift([swap], doubles(), 'AM')
+  assert.deepEqual(first, { operations: [], question: { code: 'whichShift', employeeId: 'maria', date: SAT, shift: null }, intents: [{ ...swap, shift: 'AM' }] })
+  assert.deepEqual(answerShift(first.intents, doubles(), 'PM'),
+    { operations: [{ type: 'swap', slotId: `${SAT}-am2`, otherSlotId: `${SAT}-pm2` }], intents: [{ ...swap, shift: 'AM', toShift: 'PM' }] })
+})
+
+test('choosing a shift leaves the other steps alone, and changes nothing when none is missing', () => {
+  const clear = intent('remove', { employeeId: 'luis', date: TUE, shift: 'AM' })
+  const missing = intent('remove', { employeeId: 'kevin', date: SAT })
+  assert.deepEqual(answerShift([clear, missing], doubles(), 'PM'), {
+    operations: [{ type: 'remove', slotId: `${TUE}-am2` }, { type: 'remove', slotId: `${SAT}-pm1` }], intents: [clear, { ...missing, shift: 'PM' }],
+  })
+  for (const asked of [clear, intent('remove', { employeeId: 'chris', date: TUE, shift: 'AM' }), intent('remove', { employeeId: 'kevin' })]) {
+    assert.deepEqual(answerShift([asked], doubles(), 'PM'), { ...resolveIntents([asked], doubles()), intents: [asked] })
+  }
 })

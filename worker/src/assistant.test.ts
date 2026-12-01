@@ -455,3 +455,20 @@ test('a build can come with a lookup and a cash question', async () => {
     assert.deepEqual((await chat(env, buildBody('all three'))).body.parts.map(p => p.kind), ['question', 'shifts', 'cash'])
   })
 })
+
+// --- Answering "AM or PM?" ---
+
+test('only AM or PM questions about a change come with what is needed to answer them', async () => {
+  const double = { ...openDraft, slots: [...openDraft.slots, { ...openDraft.slots[0], id: 's2', period: 'PM', start: 960, end: 1260 }],
+    assignments: [...openDraft.assignments, { slotId: 's2', employeeId: 'e1' }] }
+  const parts = async (reply: Record<string, unknown>) =>
+    withReplies([read({ aboutSchedule: true, ...reply })], async () => (await chat(mockEnv(), buildBody('x', { draft: double }))).body.parts)
+  const remove = { ...callout, type: 'remove' }
+  const place = { ...callout, type: 'place', employeeId: 'e2', date: null, toDate: '2026-11-27' }
+  assert.deepEqual(await parts({ operations: [remove] }),
+    [{ kind: 'question', question: { code: 'whichShift', employeeId: 'e1', date: '2026-11-27', shift: null }, intents: [remove] }])
+  assert.deepEqual(await parts({ operations: [place] }), [{ kind: 'question', question: { code: 'needShift', employeeId: 'e2', date: '2026-11-27' }, intents: [place] }])
+  assert.deepEqual(await parts({ operations: [{ ...remove, employeeId: 'e2' }] }),
+    [{ kind: 'question', question: { code: 'notWorking', employeeId: 'e2', date: '2026-11-27', shift: null } }])
+  assert.deepEqual(await parts({ lookups: [{ employeeId: null, date: null, shift: null }] }), [{ kind: 'question', question: { code: 'needDay' } }])
+})
