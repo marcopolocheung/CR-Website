@@ -378,7 +378,7 @@ async function saveRequests(db, station, raw) {
 __name(saveRequests, "saveRequests");
 
 // src/build-id.ts
-var WORKER_BUILD = "615596194d03";
+var WORKER_BUILD = "5026b7d076f6";
 
 // ../src/lib/cashout.ts
 var FLOAT_CENTS = 1e4;

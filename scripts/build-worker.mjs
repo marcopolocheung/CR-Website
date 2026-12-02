@@ -38,7 +38,9 @@ if (uses !== 1) {
   console.error(`Expected the build placeholder exactly once in the bundle, found ${uses}. See worker/src/build-id.ts.`)
   process.exit(1)
 }
-const build = createHash('sha256').update(unstamped).digest('hex').slice(0, 12)
+// Hash the code only: Wrangler's "// ../path/to/module.ts" comments change when
+// code moves between files, and moving code must not ask anyone for a paste.
+const build = createHash('sha256').update(unstamped.replace(/^\/\/ [^\n]*\n/gm, '')).digest('hex').slice(0, 12)
 const built = unstamped.replace(`"${PLACEHOLDER}"`, JSON.stringify(build))
 const stamp = JSON.stringify({ build }, null, 2) + '\n'
 
