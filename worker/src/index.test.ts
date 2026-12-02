@@ -1646,3 +1646,9 @@ test('Toast sales return a day summary without Toast credentials, then serve it 
     globalThis.fetch = realFetch
   }
 })
+
+test('health reports the build stamp; from source it is the placeholder the site treats as local', async () => {
+  const body = await (await handler.fetch(request('GET', '/api/health'), mockEnv())).json() as { ok: boolean; build: string }
+  assert.equal(body.ok, true)
+  assert.equal(body.build, '__WORKER_BUILD__')
+})
