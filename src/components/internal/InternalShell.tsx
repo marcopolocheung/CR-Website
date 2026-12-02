@@ -15,6 +15,7 @@ import { Button } from './ui/controls'
 import type { IconName } from './ui/Icon'
 import type { TranslationKey } from '@/lib/internal-tools/i18n'
 import AssistantChat from './AssistantChat'
+import WorkerVersionNotice from './WorkerVersionNotice'
 import styles from './shell.module.css'
 
 const destinations = [
@@ -101,7 +102,8 @@ export default function InternalShell({ children, themeClassName }: { children: 
         <Button icon="lock" data-shell-lock disabled={!session.token} onClick={session.lock}
           title={!session.token ? t('shell.noAccess') : undefined}>{t('session.lock')}</Button>
       </div>
-      <div className={styles.context} data-shell-context><strong>{title}</strong><span>{context || t(`shell.context.${section}` as TranslationKey)}</span></div>
+      <div className={styles.context} data-shell-context><strong>{title}</strong><span>{context || t(`shell.context.${section}` as TranslationKey)}</span>
+        {session.token && <WorkerVersionNotice themeClassName={themeClassName} />}</div>
     </header>
     <div className={styles.layout}>
       <aside className={`${themeClassName} ${styles.rail}`} data-shell-chrome>

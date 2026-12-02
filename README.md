@@ -1,5 +1,14 @@
 Deployment for chinarosesa.com
 
+## Site and Worker releases
+
+The site and the Worker deploy separately. Merging publishes the site, but the
+Worker changes only when someone pastes `worker/dashboard.js` into Cloudflare
+([worker/README.md](worker/README.md#deploy-option-a-dashboard-paste-what-you-already-did)). Each
+bundle carries a build stamp, so the internal tools show unlocked managers a
+**Server update needed** notice until the paste happens, and
+`npm run worker:live` answers the same question from a terminal.
+
 ## Scheduling agent
 
 The scheduler has an optional LangGraph assistant that compares schedules,

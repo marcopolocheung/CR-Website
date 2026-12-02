@@ -330,7 +330,27 @@ For local testing, put `WORKERS_AI_TOKEN=...` and `WORKERS_AI_ACCOUNT_ID=...` in
    It is plain JavaScript — the dashboard editor cannot run the TypeScript
    source in `worker/src/index.ts`, so always paste the `dashboard.js` build.
 3. Deploy. Bindings must show `SCHEDULES` → your KV namespace.
-4. Verify: open `https://<your-worker>.workers.dev/api/health` → `{"ok":true}`.
+4. Verify: `npm run worker:live` prints `They match.` Or open
+   `https://<your-worker>.workers.dev/api/health` and compare its `build` with
+   `worker/build.json`.
+
+### Build stamps: is the pasted Worker the right one?
+
+`npm run worker:build` stamps `dashboard.js` with a 12-character hash of the
+bundle and writes the same hash to `worker/build.json`. `GET /api/health`
+reports it as `build`. Run from source (tests, `wrangler dev`), the Worker
+reports the placeholder `__WORKER_BUILD__`.
+
+The site reads `worker/build.json` at build time. When an unlocked manager uses
+the internal tools and the live `build` differs (or is missing, which means a
+Worker from before stamps), the header shows **Server update needed**. It opens
+the paste steps and both build numbers, with a **Check again** button. The
+notice says nothing when the versions match, when the health check fails, or
+when the API is a loopback address used by local tests.
+
+`npm run worker:live [url]` makes the same comparison from a terminal (one
+read-only GET): exit 0 when they match, 1 when a paste is needed, 2 when the
+Worker can't be reached.
 
 ## Regenerating dashboard.js after editing the TypeScript source
 
@@ -342,6 +362,13 @@ This bundles the shared form definitions and other imported modules using the
 pinned Wrangler dependency. `worker/src/entry.ts` exposes only the default
 handler; `index.ts` also exports constants and helpers for tests, which cannot
 be exposed as workerd service exports. The dashboard file has no external imports.
+
+`npm run worker:check` rebuilds into `.wrangler/dashboard` and fails if the
+committed `dashboard.js` (or `build.json`) differs, naming the first differing
+line. Run it before merging any change that touches `worker/src` or code it
+imports, such as the English dictionary. A worktree or linked
+`node_modules` changes only Wrangler's module-path comments; both commands
+normalize those, so the build is identical from any checkout.
 
 ## Deploy option B: wrangler
 
