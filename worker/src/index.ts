@@ -1,4 +1,5 @@
 import { requestRecord, saveRequests, readRequestMutation } from './schedule-requests'
+import { WORKER_BUILD } from './build-id'
 import { answerCashQuestion, answerChat, assistantErrorCode, proposeScheduleChanges } from './assistant'
 import { chatRequestSchema } from '../../src/lib/assistant-chat'
 import { scheduleAssistantRequestSchema } from '../../src/lib/scheduler/assistant'
@@ -1262,7 +1263,7 @@ export default {
     const path = url.pathname.replace(/\/+$/, '') || '/'
 
     if (request.method === 'GET' && (path === '/' || path === '/api/health')) {
-      return json({ ok: true, scheduleSnapshotVersion: 1, specialHoursVersion: env.INTERNAL_DB ? 1 : 0 }, 200, request, env)
+      return json({ ok: true, build: WORKER_BUILD, scheduleSnapshotVersion: 1, specialHoursVersion: env.INTERNAL_DB ? 1 : 0 }, 200, request, env)
     }
 
     // Gate check for the scheduler demo entry screen. Same manager token as

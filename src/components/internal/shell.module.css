@@ -20,6 +20,19 @@
 .help h2 { font-size: 2rem; }
 .help p { margin-block: 1rem; }
 .help::backdrop { background: #0008; }
+/* Server update notice: only for unlocked managers, only when the live Worker differs. */
+.versionFlag { margin-left: auto; display: inline-flex; align-items: center; gap: .5rem; min-height: 44px; padding: .25rem .875rem; border: 2px solid #7bc5be; background: #171717; color: white; font: inherit; font-weight: 600; cursor: pointer; box-shadow: 3px 3px 0 #7bc5be66; }
+.versionFlag svg { color: #7bc5be; flex: none; }
+.versionFlag:hover { background: #7bc5be; color: #171717; }
+.versionFlag:hover svg { color: #171717; }
+.versionFlag:focus-visible { outline: 3px solid white; outline-offset: 2px; }
+.versionLayer { display: contents; }
+.versionSteps { list-style: decimal; padding-left: 1.5rem; }
+.versionSteps li { margin-block: .5rem; padding-left: .25rem; }
+.versionBuilds { display: grid; grid-template-columns: auto 1fr; gap: .25rem 1rem; margin-block: 1rem; padding: .75rem 1rem; background: #eaf4f1; border-left: 3px solid #1b6460; }
+.versionBuilds dt { color: #525252; }
+.versionBuilds code { font-variant-numeric: tabular-nums; font-weight: 600; }
+.versionActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-top: 1.25rem; }
 @media (max-width: 999px) {
   .header { position: static; padding: .75rem 1rem; }
   .layout { display: block; }
@@ -29,7 +42,7 @@
   .controls { align-items: start; }
 }
 @media print {
-  .header, .rail, .skip { display: none; }
+  .header, .rail, .skip, .versionFlag { display: none; }
   .shell, .layout { display: block; background: white; min-height: 0; }
   .shell:has([data-assistant-layer]) { padding: 0; }
   .content { margin: 0; padding: 0; border: 0; box-shadow: none; }

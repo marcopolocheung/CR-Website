@@ -377,6 +377,9 @@ async function saveRequests(db, station, raw) {
 }
 __name(saveRequests, "saveRequests");
 
+// src/build-id.ts
+var WORKER_BUILD = "615596194d03";
+
 // ../src/lib/cashout.ts
 var FLOAT_CENTS = 1e4;
 var DENOMINATIONS = [1e4, 5e3, 2e3, 1e3, 500, 100, 50, 25, 10, 5, 1];
@@ -23312,6 +23315,18 @@ var en = {
   "shell.help.inventory": "This count is for CR3. Check the count date before entering values.",
   "shell.help.forms": "Print a blank form or fill one out on screen with an explicit store and date. Drafts and saved forms share one searchable list; Files holds company files. Keep required signatures and printed copies with the record.",
   "shell.help.qr": "Check the full destination before printing a QR code.",
+  "shell.worker.flag": "Server update needed",
+  "shell.worker.title": "The server needs an update",
+  "shell.worker.behind": "This site was updated, but the server it saves to still runs an older version from before version numbers.",
+  "shell.worker.different": "This site was updated, but the server it saves to runs a different version.",
+  "shell.worker.risk": "Until the server matches, newer features, such as the chat, can fail or save incompletely. Older features keep working.",
+  "shell.worker.step1": "In Cloudflare, open Workers & Pages, then chinarose-schedule-api, then Edit code.",
+  "shell.worker.step2": "Replace all of the code with worker/dashboard.js from the main branch on GitHub.",
+  "shell.worker.step3": "Select Deploy, then come back and select Check again.",
+  "shell.worker.expected": "This site expects",
+  "shell.worker.live": "The server has",
+  "shell.worker.noBuild": "an older version with no number",
+  "shell.worker.recheck": "Check again",
   "shell.help.gallery": "This gallery uses synthetic values. Preview controls do not save restaurant records.",
   "cash.countContext": "{shift} \xB7 {name}",
   "cash.countFor": "{amount} denomination count",
@@ -25698,7 +25713,7 @@ var index_default = {
     const url2 = new URL(request.url);
     const path = url2.pathname.replace(/\/+$/, "") || "/";
     if (request.method === "GET" && (path === "/" || path === "/api/health")) {
-      return json2({ ok: true, scheduleSnapshotVersion: 1, specialHoursVersion: env.INTERNAL_DB ? 1 : 0 }, 200, request, env);
+      return json2({ ok: true, build: WORKER_BUILD, scheduleSnapshotVersion: 1, specialHoursVersion: env.INTERNAL_DB ? 1 : 0 }, 200, request, env);
     }
     if (request.method === "GET" && path === "/api/auth/verify") {
       if (goldenWriteError(env)) return json2({ error: "write_not_configured" }, 503, request, env);
