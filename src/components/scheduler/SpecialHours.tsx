@@ -1,6 +1,6 @@
 'use client'
 import Link from 'next/link'
-import { translate } from '@/lib/internal-tools/i18n'
+import { translateHours as translate } from '@/lib/internal-tools/i18n/hours'
 import { type Locale, type StationId } from '@/lib/internal-tools/contracts'
 import { formatTime, type StaffingSlot } from '@/lib/scheduler'
 import { hoursBaseFingerprint, stationHoursStatus,

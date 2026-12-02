@@ -21677,7 +21677,7 @@ function ambiguousNames(rows, mapped) {
 }
 __name(ambiguousNames, "ambiguousNames");
 
-// ../src/lib/converter/sales-context.ts
+// ../src/lib/converter/sales-context-record.ts
 function needsContextReview(context, date6, store) {
   return !context || !businessDate(date6) || !store || context.sources.some((s) => s.uncertain || s.dates.length !== 1 || s.dates[0] !== date6 || s.stores.length !== 1 || s.stores[0] !== store);
 }
@@ -21689,7 +21689,7 @@ function validSalesContext(value) {
 }
 __name(validSalesContext, "validSalesContext");
 
-// ../src/lib/converter/validation.ts
+// ../src/lib/converter/source-rows.ts
 var problem = /* @__PURE__ */ __name((key2, params) => ({ key: key2, params }), "problem");
 var HOURS_COLUMNS = ["Employee External Id", "Employee", "Job Title", "In Date", "Out Date", "Total Hours", "Regular Hours", "Overtime Hours"];
 function sourceNumber(value, money2 = true) {
