@@ -4,7 +4,7 @@ import type { Locale } from '../contracts'
 export type TranslationKey = keyof typeof en
 export type Message = { key: TranslationKey; params?: Record<string, string | number> }
 export const dictionaries: Record<Locale, Record<TranslationKey, string>> = { en, es }
-export const LOCALE_STORAGE_KEY = 'cr-internal-locale'
+export { LOCALE_STORAGE_KEY } from './locale-key'
 export function translate(locale: Locale, key: string, params: Record<string, string | number> = {}): string {
   const dictionary = dictionaries[locale]
   if (!Object.hasOwn(dictionary, key)) return `[${key}]`

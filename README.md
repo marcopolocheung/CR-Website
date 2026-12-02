@@ -9,6 +9,14 @@ bundle carries a build stamp, so the internal tools show unlocked managers a
 **Server update needed** notice until the paste happens, and
 `npm run worker:live` answers the same question from a terminal.
 
+## Page weight
+
+`npm run build && npm run bundle:check` lists how much JavaScript each exported
+page loads on arrival (gzipped) and fails when a page goes over its budget or
+loads SheetJS, ExcelJS or zod before a task needs them. Budgets are in
+`scripts/check-bundle-budget.mjs`. Run it after changing what the internal
+layout, the shell or the public staff schedule import.
+
 ## Scheduling agent
 
 The scheduler has an optional LangGraph assistant that compares schedules,

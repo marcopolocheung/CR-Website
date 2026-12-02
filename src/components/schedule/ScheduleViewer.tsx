@@ -23,7 +23,7 @@ import { fetchTemplate } from '@/lib/template-store'
 import { HoursNote, HoursSummary } from '@/components/scheduler/SpecialHours'
 import type { PublishedDayHours } from '@/lib/scheduler/special-hours'
 import type { Locale } from '@/lib/internal-tools/contracts'
-import { LOCALE_STORAGE_KEY } from '@/lib/internal-tools/i18n'
+import { LOCALE_STORAGE_KEY } from '@/lib/internal-tools/i18n/locale-key'
 
 /** A published week plus the shift layout it was published against. */
 type ViewerWeek = GoldenWeekDoc & { slots: StaffingSlot[]; layoutMatches: boolean }

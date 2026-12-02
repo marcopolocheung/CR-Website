@@ -14,9 +14,13 @@ import { MovingNavigation } from './ui/MovingNavigation'
 import { Button } from './ui/controls'
 import type { IconName } from './ui/Icon'
 import type { TranslationKey } from '@/lib/internal-tools/i18n'
-import AssistantChat from './AssistantChat'
+import dynamic from 'next/dynamic'
 import WorkerVersionNotice from './WorkerVersionNotice'
 import styles from './shell.module.css'
+
+// The chat mounts only after a manager unlocks, and it brings zod (about 400 KB)
+// for its reply schemas. Loading it on demand keeps that off every first visit.
+const AssistantChat = dynamic(() => import('./AssistantChat'), { ssr: false })
 
 const destinations = [
   { id: 'dashboard', icon: 'home', href: '/internal' },
