@@ -1,5 +1,20 @@
 Deployment for chinarosesa.com
 
+## Checks and releases
+
+A push to `main` publishes the site. `.github/workflows/checks.yml` runs on every
+pull request and again inside the deploy, before anything is published:
+
+| Job | Command | Catches |
+| --- | --- | --- |
+| All test suites | `npm run check:full` | Type errors, tracker drift, every domain suite, and the local Worker/D1/KV/R2 suites |
+| Worker bundle matches source | `npm run worker:check` | Worker code changed without rebuilding `worker/dashboard.js`, the file pasted into Cloudflare |
+| Static site build and SEO | `npm run build` then `npm run seo:check` | Export or SEO regressions (pull requests only; the deploy job builds the artifact itself) |
+
+The site and the Worker deploy separately. Merging publishes the site, but the
+Worker changes only when someone pastes `worker/dashboard.js` into Cloudflare
+([worker/README.md](worker/README.md#deploy-option-a-dashboard-paste-what-you-already-did)).
+
 ## Scheduling agent
 
 The scheduler has an optional LangGraph assistant that compares schedules,

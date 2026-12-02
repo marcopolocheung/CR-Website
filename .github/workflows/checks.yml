@@ -1,0 +1,74 @@
+name: Checks
+
+# Runs on every pull request, and again from deploy.yml before anything is
+# published. A push to main deploys the site, so a red check here is the last
+# chance to stop a broken cash, inventory, forms or schedule tool from going live.
+
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      site:
+        description: Also build the static site and run the SEO checks
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.workflow }}-${{ github.ref }}
+  # A newer push to a pull request replaces the older run. Runs called from a
+  # deploy are never cancelled, so a deploy cannot fail half-checked.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    name: All test suites
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Typecheck, tracker consistency, every domain suite and the local
+      # Worker/D1/KV/R2 suites. No live service is contacted.
+      - run: npm run check:full
+
+  worker-bundle:
+    name: Worker bundle matches source
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # worker/dashboard.js is what the owner pastes into Cloudflare. Fails when
+      # Worker code changed without rebuilding it.
+      - run: npm run worker:check
+
+  site:
+    name: Static site build and SEO
+    if: ${{ github.event_name == 'pull_request' || inputs.site }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # sitemap lastmod reads each route's commit history.
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+        env:
+          NEXT_PUBLIC_BASE_PATH: ''
+      - run: npm run seo:check

@@ -343,6 +343,13 @@ pinned Wrangler dependency. `worker/src/entry.ts` exposes only the default
 handler; `index.ts` also exports constants and helpers for tests, which cannot
 be exposed as workerd service exports. The dashboard file has no external imports.
 
+`npm run worker:check` rebuilds into `.wrangler/dashboard` and fails if the
+committed `dashboard.js` differs, naming the first differing line. The `Checks`
+workflow runs it on every pull request and before every deploy, so `main`
+always holds a `dashboard.js` that matches `worker/src`. A worktree or linked
+`node_modules` changes only Wrangler's module-path comments; both commands
+normalize those, so the build is identical from any checkout.
+
 ## Deploy option B: wrangler
 
 ```sh

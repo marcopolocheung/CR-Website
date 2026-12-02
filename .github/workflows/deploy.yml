@@ -15,7 +15,15 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Every test suite and the Worker bundle check must pass before anything is
+  # published. The site build and SEO checks run below on the deployed artifact.
+  checks:
+    uses: ./.github/workflows/checks.yml
+    with:
+      site: false
+
   build:
+    needs: checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -35,14 +43,6 @@ jobs:
           static_site_generator: next
 
       - run: npm ci
-
-      - run: npx tsc --noEmit
-
-      - run: npm run agent:test
-
-      - run: npm run internal:session:test
-
-      - run: npm run scheduler:test
 
       - run: npm run build
         env:

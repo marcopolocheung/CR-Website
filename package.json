@@ -14,6 +14,7 @@
     "data:test": "node --test worker/local-data.test.mjs worker/src/record-mutations.test.mjs",
     "data:migrate:local": "wrangler d1 migrations apply chinarose-internal-local --local --config worker/wrangler.local.jsonc",
     "worker:build": "node scripts/build-worker.mjs",
+    "worker:check": "node scripts/build-worker.mjs --check",
     "worker:dev:local": "wrangler dev --local --config worker/wrangler.local.jsonc --envFile \"$PWD/.env\" --envFile \"$PWD/worker/.dev.vars\"",
     "worker:types:local": "wrangler types worker/local-env.d.ts --config worker/wrangler.local.jsonc --env-interface LocalBindings --include-runtime false",
     "internal:session:test": "node --import jiti/register --test src/lib/internal-tools/manager-session.test.ts src/lib/internal-tools/work-transitions.test.ts",
