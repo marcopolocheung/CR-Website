@@ -56,6 +56,15 @@
 .steps button:hover:not(:disabled) { background: var(--cr-accent-wash); color: var(--cr-accent-ink); }
 .steps button:active:not(:disabled) { background: var(--cr-accent-ink); color: white; }
 .steps button:disabled { color: #a3a3a3; cursor: default; }
+/* Cash count: # bills/coins is blue, Amount ($) amber, so the two columns are not mixed up. Screen only; print stays plain. */
+@media screen {
+ .drawerTable :is(thead th, tbody:not([data-drawer-totals]) td):nth-child(2) { --ink: #1d4e72; --edge: #245c83; --wash: #e3eef9; }
+ .drawerTable :is(thead th, tbody:not([data-drawer-totals]) td):nth-child(3) { --ink: #713f06; --edge: #8a4b08; --wash: #fbeedb; }
+ .drawerTable thead th:nth-child(n+2) { background: var(--wash); color: var(--ink); box-shadow: inset 0 -3px var(--edge); }
+ .drawerTable tbody:not([data-drawer-totals]) td { background: var(--wash); color: var(--ink); }
+ .drawerTable tbody:not([data-drawer-totals]) td input { color: inherit; }
+ .drawerTable tbody:not([data-drawer-totals]) td input:is(:hover,:focus) { background: white; }
+}
 .difference { max-width: 32rem; margin: 28px auto 8px; break-inside: avoid; }
 .difference h4 { margin-bottom: 6px; text-align: center; font-weight: 700; }
 .salesPage { display: grid; grid-template-columns: 2fr 3fr; gap: 20px; align-items: start; }
