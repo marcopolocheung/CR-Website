@@ -24,6 +24,7 @@ export function reviewHours(rows:HoursRow[],start:string,end:string) {
   return values.some(v=>v===null)?null:(values as number[]).reduce((a,b)=>a+b,0)
  }
  const included=reviewed.filter(row=>row.included),excluded=reviewed.filter(row=>!row.included)
- return {rows:reviewed,included,excluded,blocked:included.some(row=>row.issues.includes('identity')),validPeriod,
+ const sourceDates=reviewed.map(row=>row.date).filter(Boolean).sort()
+ return {sourceStart:sourceDates[0]??'',sourceEnd:sourceDates.at(-1)??'',rangeMismatch:validPeriod&&sourceDates.length>0&&(sourceDates[0]!==start||sourceDates.at(-1)!==end),selectedStart:start,selectedEnd:end,rows:reviewed,included,excluded,blocked:included.some(row=>row.issues.includes('identity')),validPeriod,
   totals:{source:total(reviewed,'Total Hours'),included:total(included,'Total Hours'),excluded:total(excluded,'Total Hours'),regular:total(included,'Regular Hours'),overtime:total(included,'Overtime Hours')}}
 }

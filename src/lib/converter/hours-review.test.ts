@@ -26,3 +26,31 @@ test('reversed times, malformed numeric values and invalid periods cannot export
  assert.equal(reviewHours([row()],'2026-12-01','2026-01-01').validPeriod,false)
  assert.equal(parseHoursText(HOURS_COLUMNS.join(',')+'\ne1,Synthetic',true).value,null)
 })
+
+test('name-only Toast exports accept two-digit years for review but require identities for export',()=>{
+ const headers=HOURS_COLUMNS.filter(column=>column!=='Employee External Id')
+ const source=row({'In Date':'11/15/26 6:50 AM','Out Date':'11/15/26 1:25 PM'})
+ const csv=[headers.join(','),headers.map(column=>source[column]).join(',')].join('\n')
+ const parsed=parseHoursText(csv,true)
+ assert.equal(parsed.value?.length,1)
+ assert.equal(parsed.value![0]['Employee External Id'],'')
+ const review=reviewHours(parsed.value!,'2026-11-15','2026-11-28')
+ assert.equal(review.included.length,1)
+ assert.equal(review.blocked,true)
+ assert.equal(review.sourceStart,'2026-11-15')
+ assert.equal(review.rangeMismatch,true)
+ assert.throws(()=>buildHoursWorkbook(parsed.value!),/Source validation failed/)
+ assert.throws(()=>buildHoursWorkbook([]),/Source validation failed/)
+ assert.equal(parseHoursText(csv).value,null)
+})
+
+test('generator rejects empty, out-of-period and unresolved exports and validates metadata',async()=>{
+ const {generateHoursOutput}=await import('./parseCSV')
+ const meta={location:'CHINA ROSE #3 - 7046 W MILITARY DR',startDate:'2026-10-24',endDate:'2026-10-24'}
+ await assert.rejects(()=>generateHoursOutput([],meta))
+ await assert.rejects(()=>generateHoursOutput([row({'Employee External Id':''})],meta))
+ await assert.rejects(()=>generateHoursOutput([row()],{...meta,startDate:'2026-10-25',endDate:'2026-10-25'}))
+ await assert.rejects(()=>generateHoursOutput([row()],{...meta,location:'unknown'}))
+ const output=await generateHoursOutput([row()],meta)
+ assert.equal(output.filename,'CR3_26_1024-26_1024_EMPLOYEE_HOUR_LOG_SUMMARY.xlsx')
+})

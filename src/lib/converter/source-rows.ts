@@ -1,3 +1,4 @@
+import { sourceTime } from './business-date'
 import type { TranslationKey } from '../internal-tools/i18n'
 
 // SheetJS-free half of the import validators. The import snapshot checks in
@@ -31,13 +32,7 @@ export function sourceNumber(value: unknown, money = true): number | null {
 // This validates source timestamps only; it does not assign a business date,
 // filter periods, split overnight shifts or recalculate regular/overtime hours.
 function validSourceDate(value: string): boolean {
-  if (!value.trim() || !Number.isFinite(Date.parse(value))) return false
-  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:\D|$)/.exec(value)
-  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\D|$)/.exec(value)
-  if (!iso && !us) return true // retain other formats already understood by the existing reader
-  const [year, month, day] = iso ? [+iso[1], +iso[2], +iso[3]] : [+us![3], +us![1], +us![2]]
-  const date = new Date(Date.UTC(year, month - 1, day))
-  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+  return sourceTime(value).issue === null
 }
 
 /** Row numbers are CSV record numbers, counting the header and empty records. */
@@ -49,7 +44,7 @@ export function validateHoursRows(records: unknown[][], parserErrors: { code: st
   if (!HOURS_COLUMNS.some(column => headers.includes(column))) return { value: null, issues: [...issues, problem('importValidation.hoursReport')] }
   for (const column of HOURS_COLUMNS) {
     const count = headers.filter(value => value === column).length
-    if (count !== 1) issues.push(problem(count ? 'importValidation.csvDuplicateColumn' : 'importValidation.csvColumn', { column }))
+    if (count !== 1 && !(review && column === 'Employee External Id' && count === 0)) issues.push(problem(count ? 'importValidation.csvDuplicateColumn' : 'importValidation.csvColumn', { column }))
   }
   if (issues.length) return { value: null, issues }
   let malformed = false

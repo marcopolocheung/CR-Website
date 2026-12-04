@@ -499,6 +499,8 @@ const en = {
   "importApi.conflict": "Another editor saved a newer revision. Download your working copy, then explicitly reload and compare before saving.",
   "importApi.unavailable": "Could not reach the service. Retry the same save; current work is retained.",
   "importApi.invalid": "The service rejected this mapping. Check identity, dates and overlapping mappings.",
+  "hoursReview.rangeMismatch": "Selected period: {start} \u2013 {end}. Source dates: {sourceStart} \u2013 {sourceEnd}. Review excluded rows before acknowledging.",
+  "hoursReview.bulkMatch": "Assign all listed shifts after reviewing them. Use individual controls below for people sharing a name.",
   "hoursReview.title": "Review employee hours",
   "hoursReview.rule": "Inclusive start dates own the complete shift, including overnight. Source total, regular and overtime hours are preserved. Excluded rows remain visible.",
   "hoursReview.counts": "{source} source rows · {included} included · {excluded} excluded",
