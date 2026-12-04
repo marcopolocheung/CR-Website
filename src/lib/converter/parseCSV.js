@@ -1,3 +1,6 @@
+import { sourceTime } from './business-date';
+import { importStore } from './import-snapshot';
+import { reviewHours } from './hours-review';
 import Papa from "papaparse";
 import ExcelJS from "exceljs";
 import { workbookOutput, downloadWorkbookOutput } from './workbook-output';
@@ -28,7 +31,14 @@ export async function parseCsvAndExport(file, onComplete, onError, meta = {}) {
 }
 
 export async function generateHoursOutput(rows, meta = {}) {
+  if (!importStore(meta.location) || !meta.startDate || !meta.endDate) throw new Error('invalid_hours_metadata');
+  const review = reviewHours(rows, meta.startDate, meta.endDate);
+  if (!review.validPeriod || !review.included.length || review.excluded.length || review.blocked) throw new Error('invalid_hours_export');
   const workbook = buildHoursWorkbook(rows);
+  const sheet = workbook.getWorksheet('All Employees');
+  const printDate = value => `${Number(value.slice(5,7))}/${Number(value.slice(8,10))}/${value.slice(2,4)}`;
+  sheet.headerFooter.oddHeader = `&L&"Arial,Bold"&16CHINA ROSE\n${meta.location.includes('#3') ? 'W MILITARY DR' : 'SW MILITARY DR'}&C&"Arial,Bold"&16PAY PERIOD\n${printDate(meta.startDate)} - ${printDate(meta.endDate)}&R&"Arial,Bold"&16&P`;
+  sheet.pageSetup = { ...sheet.pageSetup, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, margins: { left: .45, right: .45, top: 1, bottom: .5, header: .3, footer: .3 }, printArea: `A1:H${sheet.rowCount}` };
   const buffer = await workbook.xlsx.writeBuffer();
   const formatDate = (date) => date.slice(2, 4) + '_' + date.slice(5, 7) + date.slice(8, 10);
   const number = meta.location?.match(/#(\d+)/)?.[1] ?? 'UNKNOWN';
@@ -63,8 +73,10 @@ function sortGroupedByDate(grouped) {
 
   Object.entries(grouped).forEach(([id, rows]) => {
     sorted[id] = rows.sort((a, b) => {
-      const dateA = new Date(a["In Date"]);
-      const dateB = new Date(b["In Date"]);
+      const timeA = sourceTime(a["In Date"]);
+      const dateA = timeA.instant ?? Date.parse(timeA.date);
+      const timeB = sourceTime(b["In Date"]);
+      const dateB = timeB.instant ?? Date.parse(timeB.date);
       return dateA - dateB;
     });
   });
@@ -136,7 +148,7 @@ function createHoursWorkbook(allRows) {
     { key: "Overtime Hours", width: 25 }
   ];
 
-  //< page setup />
+  [19.6640625,53,41.88671875,21.6640625,21.6640625,18.6640625,22.77734375,24.6640625].forEach((width, index) => { sheet.getColumn(index + 1).width = width; });
 
   allRows.forEach((row, rowIndex) => {
     const keys        = Object.keys(row);
@@ -159,6 +171,7 @@ function createHoursWorkbook(allRows) {
 
     const addedRow = sheet.addRow(values);
 
+    addedRow.height = isHeaderRow || isTotalRow ? 21 : 17.4;
     addedRow.alignment = { vertical: "middle", horizontal: "center" };
 
     if (!isHeaderRow && !isTotalRow) {
@@ -212,6 +225,7 @@ function createHoursWorkbook(allRows) {
   });
 
   const endRow = sheet.addRow(["*** END OF REPORT ***"]);
+  endRow.height = 21;
   endRow.alignment = { vertical: "middle", horizontal: "center" };
   endRow.font = { name: "Arial", bold: true, size: 16 };
 

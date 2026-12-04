@@ -51,6 +51,19 @@ export default function EmployeeMapping({store,rows,fingerprint,token,preparer,o
   if(employeeId)mappings.push({id:existing?.id??crypto.randomUUID(),system:'toast',scope:store,externalId:key,employeeId,from:dates[0],until:dates[dates.length-1],reviewedBy:preparer.trim()})
   setDraft({...draft,mappings});setStatus('mapping.unsaved')
  }
+ function mapName(name:string,employeeId:string){
+  const related=mapped.filter(row=>!row.values['Employee External Id'].trim()&&row.values.Employee.trim()===name&&row.key)
+  if(!preparer.trim()) {setStatus('mapping.preparer');return}
+  const mappings=[...draft.mappings]
+  for(const row of related){
+   const date=sourceTime(row.values['In Date']).date
+   if(!date)continue
+   const existing=mappings.findIndex(m=>m.system==='toast'&&m.scope===store&&m.externalId===row.key&&m.from<=date&&(!m.until||m.until>=date))
+   if(existing>=0)mappings.splice(existing,1)
+   if(employeeId)mappings.push({id:crypto.randomUUID(),system:'toast',scope:store,externalId:row.key!,employeeId,from:date,until:date,reviewedBy:preparer.trim()})
+  }
+  setDraft({...draft,mappings});setStatus('mapping.unsaved')
+ }
  function addEmployee(){
   if(!name.trim()||(sharedId&&!uuid(sharedId))||draft.employees.some(e=>e.id===sharedId)){setStatus('mapping.invalidEmployee');return}
   setDraft({...draft,employees:[...draft.employees,{id:sharedId||crypto.randomUUID(),name:name.trim(),active:true}]});setName('');setSharedId('');setStatus('mapping.unsaved')
@@ -65,6 +78,7 @@ export default function EmployeeMapping({store,rows,fingerprint,token,preparer,o
    <div><label htmlFor="mapping-new-name" className="block text-sm">{t('mapping.name')}</label><input id="mapping-new-name" value={name} maxLength={120} onChange={e=>setName(e.target.value)} className="w-full rounded border p-2"/></div>
    <div><label htmlFor="mapping-shared-id" className="block text-sm">{t('mapping.sharedId')}</label><input id="mapping-shared-id" value={sharedId} maxLength={36} onChange={e=>setSharedId(e.target.value)} className="w-full rounded border p-2"/></div>
    <button id="mapping-add" type="button" onClick={addEmployee} className="min-h-11 rounded border px-3 py-2 text-sm">{t('mapping.add')}</button>
+   {[...new Set(mapped.filter(row=>!row.values['Employee External Id'].trim()).map(row=>row.values.Employee.trim()))].map(name=><div key={name} className="border p-3"><p>{name}</p><p>{mapped.filter(row=>!row.values['Employee External Id'].trim()&&row.values.Employee.trim()===name).map(row=>`${row.sourceRow}: ${row.values['In Date']}`).join(' · ')}</p><label>{t('hoursReview.bulkMatch')}<select defaultValue="" className="min-h-11 w-full border p-2" onChange={e=>{if(e.target.value)mapName(name,e.target.value);e.target.value=''}}><option value="">{t('mapping.unmatched')}</option>{draft.employees.map(employee=><option key={employee.id} value={employee.id}>{employee.name} · {employee.id}</option>)}</select></label></div>)}
    <ul className="space-y-4">{options.map(row=><li key={row.key} className="break-words text-sm"><label className="block" htmlFor={`mapping-row-${row.sourceRow}`}>{t('salesReview.row',{row:row.sourceRow})} · {row.values.Employee} · {row.values['Employee External Id']||t('mapping.noExternal')}</label><select id={`mapping-row-${row.sourceRow}`} value={row.mapping?.employeeId??''} onChange={e=>map(row.key!,e.target.value)} className="mt-1 min-h-11 w-full rounded border p-2"><option value="">{t('mapping.unmatched')}</option>{draft.employees.map(employee=><option key={employee.id} value={employee.id}>{employee.name} · {employee.id}{employee.active?'':` · ${t('mapping.inactive')}`}</option>)}</select></li>)}</ul>
    <button id="mapping-save" type="button" disabled={!preparer.trim()||busy} onClick={()=>void save()} className="min-h-11 rounded bg-red-700 px-3 py-2 text-sm text-white disabled:opacity-50">{t('mapping.save')}</button>
    <p className="text-sm">{t('mapping.revision',{revision:record?.revision??0})}</p>

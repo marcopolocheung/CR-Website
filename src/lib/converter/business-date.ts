@@ -14,9 +14,10 @@ export function sourceTime(raw: string): SourceTime {
  const invalid: SourceTime={date:'',instant:null,issue:'invalid'}
  const text=raw.trim()
  const iso=/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})?)?$/.exec(text)
- const us=/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i.exec(text)
+ const us=/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i.exec(text)
  if(!iso&&!us)return invalid
- const y=+(iso?iso[1]:us![3]),m=+(iso?iso[2]:us![1]),d=+(iso?iso[3]:us![2])
+ const sourceYear=iso?iso[1]:us![3]
+ const y=+sourceYear+(sourceYear.length===2?2000:0),m=+(iso?iso[2]:us![1]),d=+(iso?iso[3]:us![2])
  const date=`${String(y).padStart(4,'0')}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`
  if(!businessDate(date))return invalid
  if(!(iso?.[4]||us?.[4]))return {date,instant:null,issue:null}

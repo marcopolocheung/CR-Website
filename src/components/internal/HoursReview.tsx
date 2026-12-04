@@ -55,6 +55,7 @@ export default function HoursReview({ review, header, checks = true, acknowledge
   // Skipped rows and identity problems open the checks; unmatched people with a Toast ID can still export.
   const attention = mappingBlocked || queue.some(row => reasons(row).some(reason => reason !== 'unmatched'))
   return <>
+    {review.rangeMismatch && <p role="alert">{t('hoursReview.rangeMismatch', { start: review.selectedStart, end: review.selectedEnd, sourceStart: review.sourceStart, sourceEnd: review.sourceEnd })}</p>}
     <Paper emphasis="active"><PaperSheet title={t('sheets.hours.title')}>
       <div className={kit.visit} data-hours-page>
         <SheetRow><SheetLine label={t('sheets.paper.store')}><StoreMark store={header.store}/></SheetLine><SheetLine label={t('sheets.paper.period')}>{paperDate(header.start)} – {paperDate(header.end)}</SheetLine></SheetRow>

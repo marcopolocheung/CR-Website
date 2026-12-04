@@ -499,6 +499,8 @@ const es: Record<keyof typeof en, string> = {
   "importApi.conflict": "Otro editor guardó una revisión más reciente. Descargue su copia de trabajo; luego vuelva a cargar y compare antes de guardar.",
   "importApi.unavailable": "No se pudo conectar. Reintente el mismo guardado; se conserva el trabajo actual.",
   "importApi.invalid": "El servicio rechazó la asignación. Revise la identidad, las fechas y asignaciones superpuestas.",
+  "hoursReview.rangeMismatch": "Per\u00edodo seleccionado: {start} \u2013 {end}. Fechas de origen: {sourceStart} \u2013 {sourceEnd}. Revise las filas excluidas antes de confirmar.",
+  "hoursReview.bulkMatch": "Asigne los turnos indicados despu\u00e9s de revisarlos. Use los controles individuales si comparten nombre.",
   "hoursReview.title": "Revisar horas del personal",
   "hoursReview.rule": "Las fechas iniciales inclusivas incluyen el turno completo, incluso de un día a otro. Se conservan las horas totales, regulares y extra de la fuente. Las filas excluidas siguen visibles.",
   "hoursReview.counts": "{source} filas de origen · {included} incluidas · {excluded} excluidas",
