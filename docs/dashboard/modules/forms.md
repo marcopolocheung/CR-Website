@@ -5,6 +5,8 @@
 here). Blank forms shows a preview of each of the eleven originals. The employee
 write-up, injury report, customer complaint, payroll change request, and pay rate
 increase also have **New form**, which asks for the manager code in the same dialog if needed.
+The new hire packet has no W-4 or I-9: its copies were from 2005 and 1991, so the
+tab links to the current official forms instead of keeping copies.
 After replacing a blank form, rerun `scripts/build-form-previews.py`.
 
 ## Digital workflow

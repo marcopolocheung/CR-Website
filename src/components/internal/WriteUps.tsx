@@ -304,7 +304,11 @@ function BlankForms({busy,onNew}:{busy:boolean;onNew:(type:SavedFormType)=>void}
         <span className={styles.blankTitle}><FileBadge name={file}/><span>{title}</span></span>
       </a>
       {digital&&<Button icon="plus" data-forms-blank-new={digital} disabled={busy} aria-label={`${t('formsWorkspace.new')} · ${title}`} onClick={()=>onNew(digital)}>{t('formsWorkspace.new')}</Button>}
-    </li>})}</ul></>
+    </li>})}</ul>
+    {/* Linked, not copied: these agencies replace their forms, and an old copy is not valid. */}
+    <p className="mt-5" data-official-forms>{t('formsWorkspace.officialHelp')}{' '}
+      <a className="underline" href="https://www.irs.gov/forms-pubs/about-form-w-4" target="_blank" rel="noopener">{t('formsWorkspace.officialW4')}</a>{' · '}
+      <a className="underline" href="https://www.uscis.gov/i-9" target="_blank" rel="noopener">{t('formsWorkspace.officialI9')}</a></p></>
 }
 /** Everything a new form needs before its first field. `type` is null when the person still has to pick one. */
 function StartDialog({type:preset,unlocked,busy,onUnlock,onClose,onStart}:{type:SavedFormType|null;unlocked:boolean;busy:boolean;onUnlock:(token:string)=>void;onClose:()=>void;onStart:(type:SavedFormType,draft:Draft<FormDraftPayload<FormData>>)=>void}) {

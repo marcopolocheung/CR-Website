@@ -378,7 +378,7 @@ async function saveRequests(db, station, raw) {
 __name(saveRequests, "saveRequests");
 
 // src/build-id.ts
-var WORKER_BUILD = "5026b7d076f6";
+var WORKER_BUILD = "7f9c4ea5eb8d";
 
 // ../src/lib/cashout.ts
 var FLOAT_CENTS = 1e4;
@@ -21612,9 +21612,10 @@ function sourceTime(raw) {
   const invalid = { date: "", instant: null, issue: "invalid" };
   const text4 = raw.trim();
   const iso = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})?)?$/.exec(text4);
-  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i.exec(text4);
+  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?)?$/i.exec(text4);
   if (!iso && !us) return invalid;
-  const y = +(iso ? iso[1] : us[3]), m = +(iso ? iso[2] : us[1]), d = +(iso ? iso[3] : us[2]);
+  const sourceYear = iso ? iso[1] : us[3];
+  const y = +sourceYear + (sourceYear.length === 2 ? 2e3 : 0), m = +(iso ? iso[2] : us[1]), d = +(iso ? iso[3] : us[2]);
   const date6 = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
   if (!businessDate(date6)) return invalid;
   if (!(iso?.[4] || us?.[4])) return { date: date6, instant: null, issue: null };
@@ -21703,13 +21704,7 @@ function sourceNumber(value, money2 = true) {
 }
 __name(sourceNumber, "sourceNumber");
 function validSourceDate(value) {
-  if (!value.trim() || !Number.isFinite(Date.parse(value))) return false;
-  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:\D|$)/.exec(value);
-  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\D|$)/.exec(value);
-  if (!iso && !us) return true;
-  const [year, month, day] = iso ? [+iso[1], +iso[2], +iso[3]] : [+us[3], +us[1], +us[2]];
-  const date6 = new Date(Date.UTC(year, month - 1, day));
-  return date6.getUTCFullYear() === year && date6.getUTCMonth() === month - 1 && date6.getUTCDate() === day;
+  return sourceTime(value).issue === null;
 }
 __name(validSourceDate, "validSourceDate");
 function validateHoursRows(records, parserErrors = [], review = false) {
@@ -21720,7 +21715,7 @@ function validateHoursRows(records, parserErrors = [], review = false) {
   if (!HOURS_COLUMNS.some((column) => headers.includes(column))) return { value: null, issues: [...issues, problem("importValidation.hoursReport")] };
   for (const column of HOURS_COLUMNS) {
     const count = headers.filter((value) => value === column).length;
-    if (count !== 1) issues.push(problem(count ? "importValidation.csvDuplicateColumn" : "importValidation.csvColumn", { column }));
+    if (count !== 1 && !(review && column === "Employee External Id" && count === 0)) issues.push(problem(count ? "importValidation.csvDuplicateColumn" : "importValidation.csvColumn", { column }));
   }
   if (issues.length) return { value: null, issues };
   let malformed = false;
@@ -22616,6 +22611,9 @@ var formsWorkspaceEnglish = {
   "formsWorkspace.deleted": "Form deleted.",
   "formsWorkspace.storeUnavailable": "Store metadata is unavailable for this saved write-up. No store is inferred from device drafts.",
   "formsWorkspace.blankHelp": "PDFs open in the browser. Excel and Word files download. These are the original blank paper forms. New form fills one out on screen; you\u2019ll need the manager code.",
+  "formsWorkspace.officialHelp": "The new hire packet no longer includes the W-4 or I-9. Get the current versions here:",
+  "formsWorkspace.officialW4": "Current W-4 (irs.gov)",
+  "formsWorkspace.officialI9": "Current I-9 (uscis.gov)",
   "formsWorkspace.blank.0": "Hiring application",
   "formsWorkspace.blank.1": "New hire packet",
   "formsWorkspace.blank.2": "Payroll change request",
@@ -23473,6 +23471,8 @@ var en = {
   "importApi.conflict": "Another editor saved a newer revision. Download your working copy, then explicitly reload and compare before saving.",
   "importApi.unavailable": "Could not reach the service. Retry the same save; current work is retained.",
   "importApi.invalid": "The service rejected this mapping. Check identity, dates and overlapping mappings.",
+  "hoursReview.rangeMismatch": "Selected period: {start} \u2013 {end}. Source dates: {sourceStart} \u2013 {sourceEnd}. Review excluded rows before acknowledging.",
+  "hoursReview.bulkMatch": "Assign all listed shifts after reviewing them. Use individual controls below for people sharing a name.",
   "hoursReview.title": "Review employee hours",
   "hoursReview.rule": "Inclusive start dates own the complete shift, including overnight. Source total, regular and overtime hours are preserved. Excluded rows remain visible.",
   "hoursReview.counts": "{source} source rows \xB7 {included} included \xB7 {excluded} excluded",
@@ -23970,7 +23970,13 @@ function reviewHours(rows, start, end) {
     return values.some((v) => v === null) ? null : values.reduce((a, b) => a + b, 0);
   }, "total");
   const included = reviewed.filter((row) => row.included), excluded = reviewed.filter((row) => !row.included);
+  const sourceDates = reviewed.map((row) => row.date).filter(Boolean).sort();
   return {
+    sourceStart: sourceDates[0] ?? "",
+    sourceEnd: sourceDates.at(-1) ?? "",
+    rangeMismatch: validPeriod && sourceDates.length > 0 && (sourceDates[0] !== start || sourceDates.at(-1) !== end),
+    selectedStart: start,
+    selectedEnd: end,
     rows: reviewed,
     included,
     excluded,
