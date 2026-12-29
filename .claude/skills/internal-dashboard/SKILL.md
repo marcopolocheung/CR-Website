@@ -41,7 +41,9 @@ Historical module inventories must be checked against current source.
   named confirmation for destructive actions and undo for routine removals.
 - Provide keyboard access, visible focus, touch targets, reduced motion,
   readable money, English/Spanish parity and a table alternative for charts.
-- Do not store SSNs, medical details or bank information in the Worker.
+- Do not store SSNs, medical details or bank information in the Worker or the
+  Files library. Only the separate app in `hiring/` may hold SSNs and ID
+  documents: `docs/internal-tools-overhaul/tasks/DEC-03-HIRING.md`.
 
 ## Verify and hand off
 

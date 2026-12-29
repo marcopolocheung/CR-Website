@@ -105,4 +105,4 @@ Paper is still the fallback when the internet drops, and some records (write-ups
 - The staff password for crew editing defaults to the hardcoded `test` (`DEFAULT_STAFF_EDIT_PASSWORD` in `worker/src/index.ts`). Set the `STAFF_EDIT_PASSWORD` secret before relying on it.
 - Gate guesses are throttled (30/hour per IP) and writes too (60/hour per IP). Good. Keep it.
 - `ALLOWED_ORIGIN` limits CORS when set. Make sure it's set in production to `https://chinarosesa.com`.
-- Write-ups and future HR forms hold personal data. Don't add SSNs, medical info, or bank details to KV. Keep those on paper or in a proper HR/payroll system.
+- Write-ups and future HR forms hold personal data. Don't add SSNs, medical info, or bank details to KV. Keep those on paper or in a proper HR/payroll system. The one exception is the separate hiring app in `hiring/`, which may hold SSNs and ID documents under [DEC-03-HIRING](../internal-tools-overhaul/tasks/DEC-03-HIRING.md). It shares no storage with this Worker.

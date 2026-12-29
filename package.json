@@ -32,8 +32,9 @@
     "files:test": "node --import jiti/register --test src/lib/files.test.ts",
     "release:test": "node --import jiti/register --test src/lib/internal-tools/worker-version.test.ts src/lib/internal-tools/i18n/hours.test.ts",
     "files:worker:test": "node --test worker/src/files.test.mjs",
+    "hiring:test": "node --test hiring/src/hiring.test.mjs hiring/src/hiring-submit.test.mjs hiring/src/hiring-files.test.mjs hiring/src/policies.test.mjs",
     "check": "tsc --noEmit && python3 scripts/check-overhaul-tracker.py && npm run -s scheduler:test && npm run -s cashout:test && npm run -s internal:session:test && npm run -s recovery:test && npm run -s imports:test && npm run -s forms:test && npm run -s scheduler:requests:test && npm run -s agent:test && npm run -s files:test && npm run -s release:test",
-    "check:full": "npm run -s check && npm run -s data:test && npm run -s imports:worker:test && npm run -s scheduler:requests:worker:test && npm run -s scheduler:hours:worker:test && npm run -s files:worker:test",
+    "check:full": "npm run -s check && npm run -s data:test && npm run -s imports:worker:test && npm run -s scheduler:requests:worker:test && npm run -s scheduler:hours:worker:test && npm run -s files:worker:test && npm run -s hiring:test",
     "scheduler:hours:worker:test": "node --test worker/src/special-hours.test.mjs"
   },
   "dependencies": {
@@ -46,6 +47,7 @@
     "@types/react-dom": "^19.2.3",
     "autoprefixer": "^10.4.27",
     "exceljs": "4.4.0",
+    "jose": "^6.3.1",
     "next": "^16.1.6",
     "papaparse": "5.5.3",
     "postcss": "^8.5.8",
