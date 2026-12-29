@@ -67,6 +67,6 @@ Ranked by **(risk removed + time saved for staff) ÷ effort**. Effort: S = under
 
 - **Don't rewrite the scheduler solver** to CP-SAT now. It's deterministic, validated, and tested; the gaps are in the UI around it.
 - **Don't change converter output.** That's the owner's explicit constraint.
-- **Don't store SSNs, medical info, or bank details** in the Worker.
+- **Don't store SSNs, medical info, or bank details** in the Worker or the Files library. Only the separate hiring app may hold SSNs and ID documents ([DEC-03-HIRING](../internal-tools-overhaul/tasks/DEC-03-HIRING.md)).
 - **Don't add a charting library or a component library** for this. The house SVG chart and Tailwind are enough, and they match.
 - **Don't make red the main button color again.**

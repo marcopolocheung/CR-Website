@@ -20,6 +20,8 @@ The [Step 14 checkpoint](checkpoints/step-14.md) records the unified manager sch
 
 [DEC-03-FILES](tasks/DEC-03-FILES.md) records the owner's 2026-11-27 keep-forever policy for the [company Files library](files-library.md), which makes DATA-06 ready for local implementation in implementation-guide Steps 14a/14b. Wider DEC-03 and all external/live milestones remain pending.
 
+[DEC-03-HIRING](tasks/DEC-03-HIRING.md) records the owner's 2026-12-29 decision to allow SSNs and ID documents only in the separate hiring app (`hiring/`). The app is in review and not activated. The existing Worker and the Files library still must not hold them.
+
 The [Step 14a checkpoint](checkpoints/step-14a.md) records the locally implemented and verified Files library and Imports source-file link (DATA-06). External activation needs owner-run D1/R2 provisioning; no live milestone is advanced.
 
 The [Step 11 checkpoint](checkpoints/step-11.md) records locally implemented and verified CR3 counting, filters and device-only progress. INV-01/03/10 remain pending for their wider durable-session, unit and historical-server scope. INV-02's requested global progress/filter/search slice is verified; its broader per-section reporting remains open. No external/live milestone is advanced.
@@ -154,6 +156,7 @@ Readiness does not authorize cloud execution. Verified targets, explicit executi
 | DATA-04-IMPORT | Persist reviewed import directory snapshots | P1 | `CODE_AND_EXTERNAL` | DATA-02, DATA-05, DEC-04-IMPORT | DATA-03, REL-03, DATA-09, REL-04 | implemented | Codex | D/D/P/P | [DATA-04-IMPORT](tasks/DATA-04-IMPORT.md) |
 | DEC-03-IMPORT | Approve reviewed import history without raw uploads or disposal | P1 | `DECISION` | — | — | complete | Codex | D/D/NA/NA | [DEC-03-IMPORT](tasks/DEC-03-IMPORT.md) |
 | DEC-03-FILES | Approve keep-forever retention for the company files library | P1 | `DECISION` | — | — | complete | Claude | D/D/NA/NA | [DEC-03-FILES](tasks/DEC-03-FILES.md) |
+| DEC-03-HIRING | Allow SSNs and ID documents only in the separate hiring app | P1 | `DECISION` | — | — | complete | Claude | D/D/NA/NA | [DEC-03-HIRING](tasks/DEC-03-HIRING.md) |
 | SCH-06-IMPORT | Read published schedule estimates for import comparison | P1 | `CODE_ONLY` | DATA-04-IMPORT, DEC-01, DEC-04-IMPORT | — | complete | Codex | D/D/NA/NA | [SCH-06-IMPORT](tasks/SCH-06-IMPORT.md) |
 
 ## All tasks
@@ -248,6 +251,7 @@ Readiness does not authorize cloud execution. Verified targets, explicit executi
 | DATA-04-IMPORT | Persist reviewed import directory snapshots | P1 | `CODE_AND_EXTERNAL` | DATA-02, DATA-05, DEC-04-IMPORT | DATA-03, REL-03, DATA-09, REL-04 | implemented | Codex | D/D/P/P | [DATA-04-IMPORT](tasks/DATA-04-IMPORT.md) |
 | DEC-03-IMPORT | Approve reviewed import history without raw uploads or disposal | P1 | `DECISION` | — | — | complete | Codex | D/D/NA/NA | [DEC-03-IMPORT](tasks/DEC-03-IMPORT.md) |
 | DEC-03-FILES | Approve keep-forever retention for the company files library | P1 | `DECISION` | — | — | complete | Claude | D/D/NA/NA | [DEC-03-FILES](tasks/DEC-03-FILES.md) |
+| DEC-03-HIRING | Allow SSNs and ID documents only in the separate hiring app | P1 | `DECISION` | — | — | complete | Claude | D/D/NA/NA | [DEC-03-HIRING](tasks/DEC-03-HIRING.md) |
 | SCH-06-IMPORT | Read published schedule estimates for import comparison | P1 | `CODE_ONLY` | DATA-04-IMPORT, DEC-01, DEC-04-IMPORT | — | complete | Codex | D/D/NA/NA | [SCH-06-IMPORT](tasks/SCH-06-IMPORT.md) |
 
 ### Experience overhaul Step 08 — November 18, 2026

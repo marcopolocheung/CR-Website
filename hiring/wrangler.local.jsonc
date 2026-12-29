@@ -1,0 +1,14 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // Simulation only. These names identify local resources, not Cloudflare IDs.
+  "name": "chinarose-hiring-local",
+  "main": "src/newhire.ts",
+  "compatibility_date": "2026-05-03",
+  "workers_dev": false,
+  "assets": { "directory": "public", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" },
+  "d1_databases": [{ "binding": "DB", "database_name": "chinarose-hiring-local", "database_id": "local-hiring-db", "migrations_dir": "migrations", "remote": false }],
+  "r2_buckets": [
+    { "binding": "FILES", "bucket_name": "chinarose-hiring-local", "remote": false },
+    { "binding": "BACKUP", "bucket_name": "chinarose-hiring-backup-local", "remote": false }
+  ]
+}

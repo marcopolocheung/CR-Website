@@ -1,0 +1,19 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // Placeholders only. The owner fills these in and deploys; see README.md.
+  "name": "chinarose-hiring",
+  "main": "src/manager.ts",
+  "compatibility_date": "2026-05-03",
+  "workers_dev": true,
+  // A preview address would be a second way in.
+  "preview_urls": false,
+  "observability": { "enabled": false },
+  // The Worker answers first so every page and asset gets its checks and headers.
+  "assets": { "directory": "public", "binding": "ASSETS", "run_worker_first": true, "html_handling": "none" },
+  "vars": { "TEAM_DOMAIN": "", "POLICY_AUD": "", "ALLOWED_EMAILS": "", "NEWHIRE_ORIGIN": "" },
+  "d1_databases": [{ "binding": "DB", "database_name": "chinarose-hiring", "database_id": "REPLACE_WITH_DATABASE_ID", "migrations_dir": "migrations" }],
+  "r2_buckets": [
+    { "binding": "FILES", "bucket_name": "chinarose-hiring" },
+    { "binding": "BACKUP", "bucket_name": "chinarose-hiring-backup" }
+  ]
+}
